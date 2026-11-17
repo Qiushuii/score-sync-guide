@@ -19,7 +19,11 @@ import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo"
-CLIPS = DEMO / "disputes"
+# DISPUTE_DIR：片段输出目录（相对 demo/），A/B 复查时两套结果各用一个目录，免得按文件名跳过把另一套当成已渲染
+import os
+CLIPS = DEMO / os.environ.get("DISPUTE_DIR", "disputes")
+ALIGN = ROOT / os.environ.get("ALIGN_SET", "align")     # 与 build_score.py 读同一套对齐结果
+BUILD = "build_" + os.environ.get("DISPUTE_DIR", "dispute")
 PY = sys.executable
 PRE, POST = 2, 1          # 前带几小节、后带几小节
 LEAD = 1.0                # 每段开头静止几秒
@@ -80,7 +84,7 @@ def plan_spots(path: pathlib.Path) -> list[dict]:
     man = {m["id"]: m for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
     out = []
     for i, (mv, k0, k1, note) in enumerate(json.loads(path.read_text(encoding="utf-8"))):
-        rows = json.loads((ROOT / "align" / f"m{mv}_measures.json").read_text(encoding="utf-8"))["measures"]
+        rows = json.loads((ALIGN / f"m{mv}_measures.json").read_text(encoding="utf-8"))["measures"]
         n_pos = json.loads((ROOT / man[mv]["structure"]).read_text(encoding="utf-8"))["n_measures"]
         pos0 = rows[k0]["position"] + 1
         pos1 = min(n_pos, rows[k1]["position"] + 1 + 2)
@@ -94,13 +98,15 @@ def plan_spots(path: pathlib.Path) -> list[dict]:
 
 
 def render(c: dict) -> None:
-    build = DEMO / "build_dispute"
+    build = DEMO / BUILD
     subprocess.run([PY, "-X", "utf8", "-W", "ignore", str(DEMO / "build_score.py"), "--movement", str(c["mv"]),
                     "--range", c["range"], "--out", str(build), "--first-row", str(c["k0"]), "--last-row", str(c["k1"])],
                    check=True, stdout=subprocess.DEVNULL)
     q = "intro=0&cards=0&caption=" + urllib.parse.quote(c["caption"])
-    cmd = [PY, "-X", "utf8", str(DEMO / "render_frames.py"), "--data", "build_dispute/data.js", "--query", q,
-           "--t-start", str(-LEAD), "--out", str(c["out"]), "--frames", str(DEMO / "frames_dispute"), "--jpeg"]
+    cmd = [PY, "-X", "utf8", str(DEMO / "render_frames.py"), "--data", f"{BUILD}/data.js", "--query", q,
+           "--t-start", str(-LEAD), "--out", str(c["out"]), "--frames", str(DEMO / f"frames_{BUILD}"), "--jpeg"]
+    if os.environ.get("RENDER_PORT"):
+        cmd += ["--port", os.environ["RENDER_PORT"]]
     for attempt in (1, 2):                 # 2026-11-07：无头浏览器偶尔失去响应，整批卡住 1.5 小时；每段限时，超时就连浏览器一起结束再试一次
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

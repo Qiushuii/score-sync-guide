@@ -136,7 +136,10 @@ def apply_alignment(data: dict, mv: int, timemap: list, meas_n: dict, first_row=
     要靠行号区分）；给了 last_row 时片段结束在该行小节的结尾。
     """
     import bisect
-    ap = ROOT / "align" / f"m{mv}_measures.json"
+    # ALIGN_SET=<目录>（相对项目根目录）：整套换用另一组对齐结果（小节表、钉点、逐起音时间表都从这个目录读），
+    # 用于 A/B 复查（2026-11-16：按成片钉点重建的时间 vs 新方法）。不设时照旧读 align/
+    aset = ROOT / os.environ.get("ALIGN_SET", "align")
+    ap = aset / f"m{mv}_measures.json"
     if not ap.exists():
         print("没有对齐结果，画面按谱面速度")
         return
@@ -146,7 +149,7 @@ def apply_alignment(data: dict, mv: int, timemap: list, meas_n: dict, first_row=
     A = [r["audio_sec"] for r in rows] + [rows[-1]["audio_sec"] + rows[-1]["audio_dur"]]
     # 小节内拍点钉点（align/manual_regions.json 的 "beats"：{行号: [[小节内四分音符位置, 录音秒], ...]}）。
     # 用于小节内部速度很不均匀的地方（如终乐章结尾的 Pesante），否则小节内按线性插值。
-    mr = ROOT / "align" / "manual_regions.json"
+    mr = aset / "manual_regions.json"
     if mr.exists():
         beats = json.loads(mr.read_text(encoding="utf-8")).get(str(mv), {}).get("beats", {})
         pts = sorted(zip(Q, A))
@@ -163,14 +166,24 @@ def apply_alignment(data: dict, mv: int, timemap: list, meas_n: dict, first_row=
     # 终乐章自动检验好坏参半，待听后再定。环境变量 TIMEMAP=off 关闭，TIMEMAP=<路径> 指定别的文件。
     SSV_ON = {1, 2, 3, 4}          # 终乐章：用户 2026-11-10 听终乐章 A/B 后也选 B
     tm = os.environ.get("TIMEMAP")
-    if tm is None and mv in SSV_ON and (ROOT / "align" / f"m{mv}_ssv_chain.json").exists():
-        tm = f"align/m{mv}_ssv_chain.json"
+    if tm is None and mv in SSV_ON and (aset / f"m{mv}_ssv_chain.json").exists():
+        tm = str((aset / f"m{mv}_ssv_chain.json").relative_to(ROOT))
     if tm and tm != "off":
         ch = json.loads((ROOT / tm).read_text(encoding="utf-8"))
         import sys as _sys
         _sys.path.insert(0, str(ROOT / "align"))
         from ssv_align import inputs_digest
-        if ch.get("inputs") != inputs_digest(mv):
+        if aset != ROOT / "align":
+            import hashlib as _h
+            _d = _h.sha256(ap.read_bytes())
+            for _f in ("manual_regions.json", "anchors.json"):
+                _p = aset / _f
+                _x = json.loads(_p.read_text(encoding="utf-8")).get(str(mv), {}) if _p.exists() else {}
+                _d.update(json.dumps(_x, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+            _ok = ch.get("inputs") == _d.hexdigest()
+        else:
+            _ok = ch.get("inputs") == inputs_digest(mv)
+        if not _ok:
             raise SystemExit(f"{tm} 是按旧的小节表或钉点算的，请先重跑：python -X utf8 -W ignore align/ssv_align.py {mv} （或设 TIMEMAP=off）")
         cq, ca = ch["q"], ch["sec"]
         pts = [(q, a) for q, a in zip(Q, A) if q < cq[0] - 1e-6] + list(zip(cq, ca)) + [(q, a) for q, a in zip(Q, A) if q > cq[-1] + 1e-6]
@@ -197,9 +210,68 @@ def apply_alignment(data: dict, mv: int, timemap: list, meas_n: dict, first_row=
         k_first = next(i for i, r in enumerate(rows) if r["measure"] == m_first)    # 不含反复时第一次出现即可
     q_off = rows[k_first]["q_start"] - first["qstamp"]
     t0 = audio_at(first["qstamp"] + q_off)
-    for ev in timemap:
+    # 2026-11-17：逐小节重新对齐 Verovio 的 qstamp 与对齐表的 q_start。
+    # 只在范围开头对齐一次（q_off 常数）会累积误差：终乐章第 289、353、667、782 小节里有七连音，Verovio 把这几小节算成 5 拍
+    # （对齐表和 music21 是 4 拍），之后每多一次整体晚约 1 拍，到第 783 小节成片的谱面比录音晚 2.6 秒。
+    # 做法：每个小节用自己的 qstamp 起点对齐表里的 q_start；小节内若 Verovio 比对齐表长，找出两边起音位置最后一个对得上的点，
+    # 其后的部分线性压回对齐表的小节长度（只会发生在这类多算拍数的小节里）。
+    import sys as _sys2
+    _sys2.path.insert(0, str(ROOT / "align"))
+    from ssv_align import score_notes as _score_notes
+    _by_pos = {}
+    for _k, _r in enumerate(rows):
+        _by_pos.setdefault(_r["position"], []).append(_k)
+    _T_on = {}
+    for _pos, _off, _dur, _midi, _pi, _tie, _grace in _score_notes(mv):
+        if _grace or _dur <= 0:
+            continue
+        for _k in _by_pos.get(_pos, []):
+            _T_on.setdefault(_k, set()).add(round(_off, 3))
+    _ms = [i for i, ev in enumerate(timemap) if ev.get("measureOn")]
+    _meas = []                                    # (时间表下标, 行号, Verovio 小节起点 q, 对齐表小节起点 q, Verovio 长, 对齐表长, 对得上的最后位置)
+    _k_prev = k_first - 1
+    for j, i in enumerate(_ms):
+        ev = timemap[i]
+        n = meas_n.get(ev["measureOn"])
+        if n is None:
+            continue
+        _k = next((kk for kk in range(_k_prev + 1, len(rows)) if rows[kk]["measure"] == n), None)
+        if _k is None:
+            continue
+        _k_prev = _k
+        _vq = ev["qstamp"]
+        _vlen = (timemap[_ms[j + 1]]["qstamp"] - _vq) if j + 1 < len(_ms) else rows[_k]["q_len"]
+        _tlen = rows[_k]["q_len"]
+        _dq0 = _vlen
+        if abs(_vlen - _tlen) > 0.05:
+            _vons = sorted({round(e["qstamp"] - _vq, 3) for e in timemap[i:(_ms[j + 1] if j + 1 < len(_ms) else len(timemap))] if e.get("on")})
+            _ton = sorted(_T_on.get(_k, []))
+            _dq0 = 0.0
+            for _o in _vons:
+                if _ton and min(abs(_o - t) for t in _ton) <= 0.07:
+                    _dq0 = _o
+                else:
+                    break
+        _meas.append((i, _k, _vq, rows[_k]["q_start"], _vlen, _tlen, _dq0))
+    _cur = None; _mi = 0
+    _n_fix = 0
+    for i, ev in enumerate(timemap):
         ev["tstamp_score"] = ev["tstamp"]
-        ev["tstamp"] = round(1000 * (audio_at(ev["qstamp"] + q_off) - t0), 1)
+        while _mi < len(_meas) and _meas[_mi][0] <= i:
+            _cur = _meas[_mi]; _mi += 1
+        if _cur is None:
+            qt = ev["qstamp"] + q_off
+        else:
+            _, _k, _vq, _tq, _vlen, _tlen, _dq0 = _cur
+            dq = ev["qstamp"] - _vq
+            if abs(_vlen - _tlen) <= 0.05 or dq <= _dq0 + 1e-6:
+                qt = _tq + dq
+            else:
+                qt = _tq + _dq0 + (dq - _dq0) * max(_tlen - _dq0, 0.05) / max(_vlen - _dq0, 0.05)
+                _n_fix += 1
+        ev["tstamp"] = round(1000 * (audio_at(qt) - t0), 1)
+    _drift = [abs(m[3] - (m[2] + q_off)) for m in _meas]
+    print(f"时间表逐小节对齐：{len(_meas)} 个小节，最大累积 q 偏差 {max(_drift) if _drift else 0:.2f}，小节内压缩 {_n_fix} 个事件")
     # 时间表覆盖整个乐章；所选范围内的小节才有 @n（其余为 None），片段结尾只看所选小节
     m_starts = [ev for ev in timemap if ev.get("measureOn") and meas_n.get(ev["measureOn"]) is not None]
     end_ev = m_starts[-2] if len(m_starts) >= 2 else m_starts[-1]

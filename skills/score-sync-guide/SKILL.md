@@ -27,7 +27,7 @@ description: 在 Windows 上把一部管弦乐作品的 MusicXML 总谱和一份
 | 0 | 建项目：把 `template/` 复制到项目根目录，写 `manifest.json` | `template/`、`examples/mahler6/manifest.json` | [workflow](references/workflow.md) |
 | 1 | 体检谱面：声部、反复、速度、排练记号、占位字 | `analyze.py`、`check_all.py` | [workflow](references/workflow.md) |
 | 2 | 校订副本、声部中文名与合并 | `tools/fix_mxl.py`、`tools/build_labels.py`、`labels.json` | [workflow](references/workflow.md) |
-| 3 | 逐小节 DTW → **马上做逐起音细对齐** | `align/align.py`、`align/ssv_align.py` | [alignment](references/alignment.md) |
+| 3 | 逐小节 DTW → **align3 三级对齐**（旧做法：直接 ssv_align 细对齐） | `align/align.py`、`align/align3.py`、`align/ssv_align.py` | [alignment](references/alignment.md) |
 | 4 | 听检：争议片段合集；只在细对齐之后仍错的地方加钉点、局部重校，再重跑细对齐 | `demo/make_disputes.py`、`align/manual_regions.json`、`align/refine_local.py` | [alignment](references/alignment.md) |
 | 5 | 曲式、动机、解析卡 | `form/`、`motifs.json`、`cards/` | [cards](references/cards.md) |
 | 6 | 交叉核对卡片与谱面、审停留时间 | `tools/cards_xcheck.py`、`tools/cards_review.py` | [cards](references/cards.md) |
@@ -43,12 +43,12 @@ Windows 上踩过的坑（编码、进程、端口、批处理换行、ffmpeg �
 $py = "python"
 & $py -X utf8 analyze.py                                   # 体检：out/<谱名>_structure.json、report.txt
 & $py -X utf8 align/align.py --movement 1                  # ① 逐小节 DTW → align/m1_measures.json（开头锚点写在 align/anchors.json）
-& $py -X utf8 align/ssv_align.py 1                         # ② 紧接着逐起音细对齐 → align/m1_ssv_chain.json
+& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3   # ② 三级对齐 → align/v3/m1_measures.json、m1_ssv_chain.json（复制到 align/ 覆盖）
 & $py -X utf8 align/make_checklist.py                      # 听检清单
 & $py -X utf8 demo/make_disputes.py                        # ③ 争议片段合集：对着谱面听
 # ④ 只在仍然不对的地方往 align/manual_regions.json 加 pins/beats，必要时：
 & $py -X utf8 align/refine_local.py --movement 1
-& $py -X utf8 align/ssv_align.py 1                         # ⑤ 改了钉点或小节表就重跑细对齐
+& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3   # ⑤ 改了钉点就重跑（局部修正的做法见 alignment.md）
 & $py -X utf8 demo/build_score.py --movement 1 --range 1-40 --out demo/build   # 排谱（位置从 1 起）
 & $py -X utf8 demo/render_frames.py --data build/data.js --out demo/test.mp4  # 试片
 ```

@@ -150,6 +150,11 @@ def main() -> None:
         by_mv.setdefault(mv, [])
     for mv, cs in sorted(by_mv.items()):
         src = ROOT / FILES[mv]
+        if not src.exists():                      # 2026-11-17：新工作区的原谱在 谱面/ 下；只有一个乐章的项目，别的乐章没有原谱就跳过
+            src = ROOT / "谱面" / FILES[mv]
+        if not src.exists():
+            print(f"第 {mv} 乐章没有原谱，跳过")
+            continue
         before = hashlib.sha256(src.read_bytes()).hexdigest()
         with zipfile.ZipFile(src) as z:
             infos = z.infolist()
@@ -194,7 +199,7 @@ def main() -> None:
             s = s2
             print(f"第 {mv} 乐章排练记号重编 {len(changed)} 个：{changed[0]} … {changed[-1]}")
         data[xml_name] = s.encode("utf-8")
-        out = ROOT / "scores_fixed" / FILES[mv]
+        out = ROOT / "scores_fixed" / FILES[mv]; out.parent.mkdir(parents=True, exist_ok=True)
         if out.exists():                              # 内容没变就不重写（渲染可能正在读这个文件）
             with zipfile.ZipFile(out) as z:
                 if z.read(xml_name) == data[xml_name]:

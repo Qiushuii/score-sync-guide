@@ -34,6 +34,11 @@ score-sync-video 不支持原生 Windows，默认输出 4K60 HEVC，并要求原
 - 无头浏览器可能卡死而进程仍在：每段设超时，超时用 `taskkill /T /F` 连同浏览器一起结束再重试。卡死时用 DevTools 的 `Debugger.pause` 读调用栈能找到页面里的死循环（本项目是插值 0/0 产生 NaN，让"成组进出"的循环不前进）。
 - 偶发 `MemoryError` 或 Edge 起不来，重试即可；大乐章整乐章排谱（SVG 近百 MB）时少开几个 worker。
 
+## 磁盘与内存
+
+- 4K 整片的中间段约 8 GB、成片 7 GB 以上，C 盘曾写满（ffmpeg 退出码 4294967268 = ENOSPC，成片只写出半截）。拼接前确认空间；不够就把成片直接 mux 到别的盘（`render_film.py assemble` 生成 `film/audio/*.wav` 后手动 `ffmpeg -f concat … -c:v copy -c:a flac`）。
+- 同时跑 3 个渲染进程时再做重分析（CQT、整曲 DTW），空闲内存掉到 1 GB 以下，无头浏览器截图会超时、管道断开。渲染期间不要跑重活，或只留 2 个进程。
+
 ## 声音
 
 - 各乐章录音采样率不同（44.1 / 48 kHz）时，拼接前先统一采样率，否则后面的段被拉慢、与画面错开。

@@ -375,7 +375,7 @@ def process(path):
 
 
 def main():
-    files = sorted(set(glob.glob("*.mxl") + glob.glob("*.musicxml")))
+    files = sorted(set(glob.glob("*.mxl") + glob.glob("*.musicxml") + glob.glob("谱面/*.mxl")))
     if not files:
         say("No .mxl files found next to analyze.py")
         log("没有找到 .mxl 文件：请把乐谱放在和本脚本相同的文件夹里。")

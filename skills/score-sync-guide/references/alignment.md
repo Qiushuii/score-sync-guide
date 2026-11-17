@@ -6,11 +6,14 @@
 
 ```
 ① 逐小节 DTW（align.py）          粗定位：每小节的起点，开头用人工锚点、结尾用子序列对齐
-② 逐起音细对齐（ssv_align.py）     score-sync-video 的算法，以 ① 为引导，一次解决大部分小节内的偏移
-③ 听检（make_disputes.py）         对着谱面听，只记下 ② 之后仍然不对的地方
-④ 人工钉点 / 局部重校              只修 ③ 里剩下的错误
-⑤ 重跑 ②                          钉点作为精确约束交给细对齐，其余起音自动跟着调整
+②′ 三级对齐（align3.py，首选）     以 ① 为引导（只取每 8 小节一个点），30 毫秒带状 DTW → 逐起音链，一步到位
+   （旧做法：ssv_align.py 直接以 ① 为引导做 10 毫秒细对齐；引导被挤压的地方救不回来，见下）
+③ 听检（make_disputes.py）         对着谱面听，只记下 ②′ 之后仍然不对的地方
+④ 人工钉点 / 局部重校              只修 ③ 里剩下的错误（做法见"局部修正"）
+⑤ 重跑 ②′                         钉点作为精确约束，其余起音自动跟着调整
 ```
+
+> 2026-11-16 起首选 `align3.py`：不给钉点，29 个按录音核对过的时刻里误差超过 1 秒的从 13 个降到 1 个，中位误差 0.60 → 0.11 秒（评测与局限见 [alignment-method-comparison.md](alignment-method-comparison.md)）。
 
 **先细对齐、后钉点。** 我们当初的顺序反过来：先在逐小节结果上听了八轮、加了近百个钉点和拍点，最后才引入逐起音细对齐，结果它一次就解决了大部分"小节内差一点"的问题（用户的原话："能省一大堆精力和额度去描述错误"）。钉点只在细对齐之后还错的地方才值得加。
 
@@ -27,7 +30,39 @@
 - 粗对齐不要用 librosa 自带的子序列 DTW：它允许跳过录音不花代价，曾把一个乐章开头两分钟整段跳过。
 - 输出 `m<N>_measures.json`（每小节 `q_start`、`audio_sec`、实际速度、`flags`）、`_check.wav`（小节线处"嗒"）、`_path.png`，以及低置信度小节的听检清单（`make_checklist.py`）。
 
-## ② 逐起音细对齐（`align/ssv_align.py`，算法来自 score-sync-video）
+## ②′ 三级对齐（`align/align3.py`，2026-11-16 起首选）
+
+```
+python -X utf8 -W ignore align/align.py --movement N
+python -X utf8 -W ignore align/align3.py N --guide align/mN_measures.json --out align/v3     # 31 分钟的乐章约 30 秒
+```
+
+`align/v3/` 里的 `mN_measures.json`、`mN_ssv_chain.json` 复制到 `align/` 后，`build_score.py` 直接用。
+
+- **A 级**：30 毫秒网格、带宽 ±10 秒的带状 DTW（`tempo_dtw`，自己写，步型与速度罚分仿 score-sync-video）。引导只取"每 8 小节一个点"的大致走向，个别小节被挤压不再影响速度参考，真实路线也落在带内。起音项带强度、双向计。
+- **首尾自由浮动**：没被谱面认领的录音帧每帧付一个"典型匹配代价"，提前收尾不再占便宜（旧做法结尾总偏早），曲终后的静音与掌声也不会被拉进来。
+- **C 级**：逐起音有序链（`refine_attack_chain`，原函数未改），引导 = A 级结果。中间的 10 毫秒带状 DTW 默认不跑（实测会把 A 级已对的地方拉坏），需要时加 `--with-b`。
+- 钉点、拍点、起点锚点在每一级都是精确约束。
+- 只在两部作品上测过；弱起开头没测，起点锚点建议保留。
+
+### 局部修正（2026-11-17 做法）
+
+听检或频谱查出个别小节偏了，**不要只钉一个点**：一个孤立的钉点会把后面一百多小节整体推早或推晚 1–3 秒。
+
+1. 在 `manual_regions.json` 钉住目标小节起点，同时把前后相邻小节按**当前值**也钉上（必要时再加小节内拍点 `beats`）。
+2. 用这套钉点把 align3 跑到临时目录：`align3.py N --guide align/mN_measures.json --out align/v3_pinK`。
+3. 只把受影响的那几行（`measures`）和对应的 q 区间（`mN_ssv_chain.json` 里的 q、sec）拼进主文件，其余不动；改前先备份。
+4. 重算指纹：`ssv_align.inputs_digest(N)` 写回链文件的 `inputs`，否则 `build_score.py` 会拦下。
+
+### 用频谱复核时的坑
+
+- 按音高看起音（CQT 的"新增能量"），比看整体响度可靠；满编制和弦、弦乐连奏处分不出 0.2 秒以内的差别，只能靠耳朵。
+- 取窗口起点要夹到 0（`max(0, t−3)`）：负偏移会读出全零谱，得到"一个都没标出"的假结果。
+- 不要把脚本命名成 `grp.py` 之类与标准库同名的文件，会让 Python 导入出错。
+
+---
+
+## ② 逐起音细对齐（`align/ssv_align.py`，算法来自 score-sync-video；旧做法，仍可单独用）
 
 借用 [tofucurd/score-sync-video](https://github.com/tofucurd/score-sync-video)（MIT）的函数，原样复制在 `align/vendor_ssv/`：
 

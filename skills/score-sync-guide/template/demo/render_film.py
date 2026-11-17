@@ -36,11 +36,14 @@ SETTINGS = json.loads(_SET.read_text(encoding="utf-8")) if _SET.exists() else {"
 FPS = SETTINGS["fps"]
 W, H = SETTINGS["w"], SETTINGS["h"]
 # 声音来源：'mkv' = 完整演出 6.mkv 的 FLAC 48 kHz / 24 位，成片为 .mkv（FLAC 24 位）；否则按乐章 m4a 截取，成片 .mp4（AAC）
-MKV_AUDIO = SETTINGS.get("audio") == "mkv"
-OFFSETS = json.loads((ROOT / "align" / "cache" / "track_offsets.json").read_text(encoding="utf-8"))
+# 2026-11-17：单乐章项目（马6IV）。audio = "alac"：声音直接取自 manifest 里那条 ALAC 无损录音（48 kHz / 24 位），成片 .mkv（FLAC 24 位）
+MKV_AUDIO = SETTINGS.get("audio") in ("mkv", "alac")
+_OFF = ROOT / "align" / "cache" / "track_offsets.json"
+OFFSETS = json.loads(_OFF.read_text(encoding="utf-8")) if _OFF.exists() else {}
+MVS = [mv for mv in (1, 2, 3, 4) if (ROOT / "align" / f"m{mv}_measures.json").exists()]   # 工作区里有对齐表的乐章
 INTRO = 7.0                       # 与 player.html 的 INTRO 一致（渲染时核对）
 TAIL = {1: 4.0, 2: 4.0, 3: 4.0, 4: 6.0}   # 乐章最后一小节之后留的秒数：谱面滚出、余响消散
-CHUNK_SEC = 180.0                 # 每段目标长度（秒）。2026-11-10 起，反复跳转之间的一整段音乐只排一次谱，
+CHUNK_SEC = 60.0                  # 每段目标长度（秒）。2026-11-10 起，反复跳转之间的一整段音乐只排一次谱，
                                   # 各段共用同一份排谱、只分帧号，接缝两侧逐像素一致（用户：一个进程只负责一个乐章的排版）
 CONTEXT_SEC = 45.0                # 反复跳转后的那一整段，前面多排的音乐长度（秒）
 AUDIO = {1: "audio/01 Symphony No. 6 in A Minor_ I.m4a"}
@@ -64,8 +67,9 @@ def plan(args=()):
           "audio": opt("--audio", "m4a")}
     FILM.mkdir(exist_ok=True)
     _SET.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
-    segs = [{"id": "00_cover", "kind": "page", "page": "cover.html"}]
-    for mv in (1, 2, 3, 4):
+    # --no-cover（2026-11-17，用户：片头改成只有乐章的样式）：不要封面，成片从乐章标题淡入开始
+    segs = [] if "--no-cover" in a else [{"id": "00_cover", "kind": "page", "page": "cover.html"}]
+    for mv in MVS:
         al = rows_of(mv)
         rows = al["measures"]
         n = len(rows)
@@ -257,7 +261,7 @@ def status():
     done = [s for s in segs if (FILM / "chunks" / f"{s['id']}.mp4").exists()]
     busy = [s["id"] for s in segs if (FILM / "locks" / f"{s['id']}.lock").exists()]
     fr = lambda L: sum(s["f1"] - s["f0"] for s in L if s["kind"] == "score")
-    held = [mv for mv in (1, 2, 3, 4) if (FILM / f"hold_m{mv}").exists()]
+    held = [mv for mv in MVS if (FILM / f"hold_m{mv}").exists()]
     print(f"{SETTINGS}\n完成 {len(done)}/{len(segs)} 段，乐章帧 {fr(done)}/{fr(segs)}；正在渲：{', '.join(busy) or '无'}"
           + (f"；暂缓：第 {held} 乐章" if held else ""))
 
@@ -280,7 +284,7 @@ def assemble():
     names = {1: "第一乐章 Allegro energico, ma non troppo", 2: "第二乐章 Andante moderato",
              3: "第三乐章 Scherzo. Wuchtig", 4: "第四乐章 Finale. Allegro moderato"}
     adir = FILM / "audio"; adir.mkdir(exist_ok=True)
-    groups = [("片头", [segs[0]], None)] + [(names[mv], [s for s in segs if s.get("mv") == mv], mv) for mv in (1, 2, 3, 4)] \
+    groups = ([("片头", [segs[0]], None)] if segs[0]["kind"] == "page" else []) + [(names[mv], [s for s in segs if s.get("mv") == mv], mv) for mv in MVS] \
         + [("参考资料", [segs[-1]], None)]
     for title, L, mv in groups:
         nf = sum(nframes(FILM / "chunks" / f"{s['id']}.mp4") for s in L)
@@ -298,7 +302,8 @@ def assemble():
             if MKV_AUDIO:
                 # 2026-11-10 正式版：直接从完整演出 6.mkv 的 FLAC（48 kHz / 24 位）截取，前三乐章不再经 44.1 kHz 音轨重采样。
                 # 音轨时间 + 偏移 = 视频时间（align/cache/track_offsets.json，整秒、零漂移）；音轨开头之前仍补静音，与原做法一致
-                src, ss = ROOT / "6.mkv", OFFSETS[str(mv)] + max(0.0, tau_s)
+                if SETTINGS.get("audio") == "mkv":
+                    src, ss = ROOT / "6.mkv", OFFSETS[str(mv)] + max(0.0, tau_s)
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{ss:.6f}", "-i", str(src), "-map", "0:a:0",
                    "-af", f"aresample=48000,aformat=channel_layouts=stereo,adelay={int(round(pad * 1000))}:all=1,"
                           f"afade=t=in:st={pad:.3f}:d=1.5,apad,atrim=end_sample={ns},afade=t=out:st={dur - 2.5:.3f}:d=2.5",
