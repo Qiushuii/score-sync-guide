@@ -35,8 +35,9 @@ import numpy as np
 
 warnings.filterwarnings("ignore")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "align"
-CACHE = OUT / "cache"
+import os as _os
+OUT = pathlib.Path(_os.environ["ALIGN_OUT"]) if _os.environ.get("ALIGN_OUT") else ROOT / "align"   # 评测：输出写到别的目录，不覆盖 align/
+CACHE = ROOT / "align" / "cache"
 
 SR = 22050
 HOP = 512                       # 精对齐帧移：512 / 22050 ≈ 23.2 毫秒（约 43 帧/秒）
@@ -56,7 +57,7 @@ END_WIN = 90.0                  # 谱面最后一帧可以对到录音最后 90 
 PAD_COST = 0.5                  # 录音帧对到补的静音时的固定代价：高于正常音乐（中位 0.22、95% 分位 0.37），低于噪声/掌声（>0.6）。
                                 # 不能用"与均匀色度的距离"，因为录音色度经对数压缩后本来就偏均匀，静音会太有吸引力。
 # 谱面模板（改了要更新 TEMPLATE_VER，缓存才会失效）
-TEMPLATE_VER = "h3h5-tail1"
+TEMPLATE_VER = "h3h5-tail1-nohidden"
 HARMONICS = [(0, 1.0), (7, 0.35), (4, 0.15)]   # 基音、第 3 泛音（高八度+纯五度）、第 5 泛音（两个八度+大三度）
 TAIL_SEC, TAIL_TAU = 3.0, 1.0                  # 音符结束后的余响：最长 3 秒，按 1 秒时间常数衰减
 STALL_PEN = 0.08                # "原地踏步"（只有录音前进或只有谱面前进）的每步罚分，防止把几个小节压成一瞬
@@ -134,6 +135,9 @@ def score_side(f: dict, mv: int) -> dict:
             for n in meas.recurse().notes:
                 ps = [p for p in getattr(n, "pitches", ()) if p is not None]
                 if not ps:                       # 无音高打击乐不参与色度
+                    continue
+                # 隐形音（<notehead>none</notehead> 读成 notehead=None、print-object="no"）不演奏，不进模板（2026-11-27）
+                if getattr(n, "notehead", "normal") in (None, "none") or n.style.hideObjectOnPrint:
                     continue
                 off = float(n.getOffsetInHierarchy(meas))
                 s = nominal_sec(k, off)
@@ -548,11 +552,16 @@ def main() -> None:
     padmask = np.zeros(S.shape[1], dtype=bool); padmask[S.shape[1] - pad1:] = True
     a0 = 0
     # 起点：有人工核对过的锚点（align/anchors.json）就用锚点 ±0.1 秒，否则按响度判断 ±HEAD_TOL 秒
-    anc_p = OUT / "anchors.json"
+    anc_p = ROOT / "align" / "anchors.json"
     anc = json.loads(anc_p.read_text(encoding="utf-8")).get(str(mv)) if anc_p.exists() else None
     if anc:
         st0, tol = float(anc["audio_sec"]), float(anc.get("tol", 0.1))
-        log(f"起点锚点：第 {anc['measure']} 小节在录音第 {st0:.2f} 秒（align/anchors.json）")
+        if "start_sec" in anc and str(mv) not in _os.environ.get("ALIGN_ANCHOR_EXACT", "").split(","):   # 马2：谱面前面有空的 MIDI 前导小节时，score 起点（第 1 小节）只给一个宽窗口，精确锚点由 align3 的钉点用
+            st0, tol = float(anc["start_sec"]), float(anc.get("start_tol", 0.1))
+        for it in _os.environ.get("ALIGN_START", "").split(","):     # 评测用：ALIGN_START="3=3.875:0.05" 临时给谱面起点窗口，不改 anchors.json
+            if it.startswith(f"{mv}="):
+                st0, tol = (float(x) for x in it.split("=")[1].split(":"))
+        log(f"起点锚点：第 {anc['measure']} 小节在录音第 {anc['audio_sec']:.2f} 秒；谱面起点窗口 {max(0.0, st0 - tol):.2f}–{st0 + tol:.2f} 秒（align/anchors.json）")
     else:
         st0, tol = music_start(au["rms"]) / FPS, HEAD_TOL
         log(f"无锚点，按响度判断音乐约从录音第 {st0:.2f} 秒开始")
@@ -562,7 +571,9 @@ def main() -> None:
     N, M = A.shape[1], S.shape[1]
     log(f"特征帧数：录音 {N}，谱面 {M}（{FPS:.1f} 帧/秒）")
 
-    cp = CACHE / f"m{mv}_coarse.npy"
+    # 粗对齐缓存按"谱面特征指纹 + 起点窗口 + 帧数"区分（2026-11-27：原来只按乐章号，换谱后照样读旧谱的路线，结果全乱）
+    ck = hashlib.sha256(f"{sc['sig']}|{s_lo:.3f}|{s_hi:.3f}|{N}|{M}".encode()).hexdigest()[:12]
+    cp = CACHE / f"m{mv}_coarse_{ck}.npy"
     if cp.exists():
         wp = np.load(cp); log("粗对齐：用缓存")
     else:

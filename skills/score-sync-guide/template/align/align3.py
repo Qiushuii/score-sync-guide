@@ -15,6 +15,12 @@
   B 级  10 毫秒网格、带宽 ±3 秒，引导 = A 级结果（每小节一个点）。
   C 级  逐起音有序链（±2 秒候选），与旧流程相同。
 人工钉点、拍点、起点锚点在每一级都是精确约束。
+2026-11-27 新增选项（默认关；--improved 一次打开，推荐，评测见马2 analysis/对齐方法改进_20261127.md 与 skill 的 references/alignment.md）：
+  --pause   谱面延长号/换气/Cäsur（align/score_marks.py 读出）处：A 级放慢上限 ×4、放慢不罚；起音链里跨过它的间隔不设上限；
+  --chain2  起音链改版：引导明显放慢/挤压（>0.25 秒且比例越界）处按引导的间隔作预期；局部速度剔除跨停顿的间隔；
+  --gate    起音链：起音之后 50–100 毫秒仍贴着底噪的候选证据清零（底噪里的随机起伏不算起音）；
+  --dyn W   A 级响度项：谱面力度记号 + 发声音数估计的相对响度 vs 录音电平（都换成分位数），差超过死区 0.3 才罚；
+  --silence A 级静默状态（试过，第一乐章第 2 小节变差，不在 --improved 里）。
 输出：<out>/m<N>_ssv_chain.json（逐起音 q→秒）、<out>/m<N>_measures.json（小节起点改为本次结果）、各级中间结果。
 用法：python -X utf8 -W ignore align/align3.py <乐章> --guide align/m<N>_measures.json --out align/v3 [--no-pins]
 算法函数来自 align/vendor_ssv（tofucurd/score-sync-video，MIT），未改动。录音只在本机读取。
@@ -44,7 +50,8 @@ def log(msg):
 
 
 @njit(cache=True)
-def tempo_dtw(x, y, a, b, sa, ob, centers, width, rates, jlo, jhi, skip, tw, rmin, rmax, i_free, w_att, w_un):
+def tempo_dtw(x, y, a, b, sa, ob, centers, width, rates, jlo, jhi, skip, tw, rmin, rmax, i_free, w_att, w_un,
+              relax, relax_mult, snd, act, w_sil, w_rest, rs, ra, w_dyn, dz):
     """带状 DTW：谱面第 i 行对录音第 j 帧。代价 = 0.7·(1−状态相似) + 起音项，
     起音项 = w_att·max(sa[i] − sa[i]·ob[j]·音高相似, 0)   谱面这一行有起音（强度 sa），录音这一帧却没有相应音高的起音
            + w_un·ob[j]·(1 − sa[i])                      录音这一帧有强起音（强度 ob），谱面这一行却没有起音
@@ -52,7 +59,15 @@ def tempo_dtw(x, y, a, b, sa, ob, centers, width, rates, jlo, jhi, skip, tw, rmi
     步 (di,dj) 的速度比 dj/di/rates[i] 限制在 [rmin, rmax]，偏离按 tw·ln² 罚。
     起点：第 0 行可落在带内任一帧 j，付 skip·j（之前的帧没被认领）；终点同理，付 skip·(其后的帧数)。
     jlo/jhi：每行允许的帧范围（钉点处收窄）。i_free：从这一行起（最后一个起音之后）不限速度、不罚——
-    末音实际响多久与记谱时值无关（延长记号、拨弦很快就没了）。返回路线与路线上各格的代价。"""
+    末音实际响多久与记谱时值无关（延长记号、拨弦很快就没了）。返回路线与路线上各格的代价。
+    2026-11-27 新增（默认全关，与原来逐位相同）：
+      relax[i]>0：这一行在延长号/换气/Cäsur 上，放慢的上限乘 relax_mult、放慢的罚分 ×0.1（停多久由录音定）；
+      静默状态：snd[i]=这一行谱面有没有音在响，act[j]=录音这一帧是否有声（0 = 接近底噪，1 = 有声）。
+        谱面有音、录音静默：加 w_sil·(1−act)；谱面全休止、录音静默：减 0.7·w_rest·(1−act)（原来休止行不论录音是什么都付 0.7，
+        路线因此不愿把录音的静默分给休止，宁可让下一句提前进入）。
+      响度项：rs[i] = 谱面这一行的相对响度（按力度记号与发声音数估计，换成本乐章内的分位数），ra[j] = 录音电平的分位数；
+        |rs−ra| 超过死区 dz 的部分 ×w_dyn 计入代价。色度描述子对响度归一化，fff 全奏与 ppp 在它看来一样，
+        马2 第一乐章 ±10 秒带宽时把第 244 小节 fff 进入放进了 5 秒前的 ppp 里。"""
     n, nt, w = len(x), len(y), 2 * width + 1
     BIG = 1e15
     back = np.zeros((n, w), np.uint8)
@@ -75,7 +90,14 @@ def tempo_dtw(x, y, a, b, sa, ob, centers, width, rates, jlo, jhi, skip, tw, rmi
             for h in range(a.shape[1]):
                 att += a[i, h] * b[j, h]
             cost = 0.7 * (1 - sim) + w_att * max(sa[i] - sa[i] * ob[j] * att, 0.0) + w_un * ob[j] * (1 - sa[i])
+            if w_sil > 0 or w_rest > 0:
+                cost += w_sil * snd[i] * (1 - act[j]) - 0.7 * w_rest * (1 - snd[i]) * (1 - act[j])
+            if w_dyn > 0:
+                dd = abs(rs[i] - ra[j]) - dz
+                if dd > 0:
+                    cost += w_dyn * dd
             cellc[i, k] = cost
+            rmx = rmax * relax_mult if relax[i] > 0 else rmax
             best, chosen = BIG, 0
             if i == 0:
                 best, chosen = cost + skip * j, 255
@@ -94,10 +116,13 @@ def tempo_dtw(x, y, a, b, sa, ob, centers, width, rates, jlo, jhi, skip, tw, rmi
                         v += cost * (di + dj) / 2
                     else:
                         ratio = dj / di / rates[i]
-                        if ratio < rmin or ratio > rmax:
+                        if ratio < rmin or ratio > rmx:
                             continue
                         lr = np.log(ratio)
-                        v += cost * (di + dj) / 2 + tw * lr * lr
+                        pen = tw * lr * lr
+                        if relax[i] > 0 and lr > 0:
+                            pen *= 0.1
+                        v += cost * (di + dj) / 2 + pen
                     if v < best:
                         best, chosen = v, s + 1
             current[k], back[i, k] = best, chosen
@@ -182,7 +207,33 @@ def level_a(events, feat, lo, hi, gq, gt, qend, cons, cfg):
             jlo[i], jhi[i] = j - 1, j + 1
     args = (x.astype(np.float32), y.astype(np.float32), a.astype(np.float32), b.astype(np.float32), sa.astype(np.float32), ob.astype(np.float32),
             centers, width, rates, jlo, jhi)
-    tail = (cfg["tempo_weight"], cfg["ratio"][0], cfg["ratio"][1], i_free, cfg["w_att"], cfg["w_un"])
+    # 延长号/换气/Cäsur 所在的行（--pause）
+    relax = np.zeros(len(sq), np.float32)
+    for s0, e0, _p in cfg.get("pauses", []):
+        relax[max(0, int(np.floor(s0 / step))):min(len(sq), int(np.ceil(e0 / step)) + 1)] = 1
+    # 静默状态（--silence）：谱面这一行有没有音在响；录音这一帧离底噪多远
+    snd = (occ.sum(axis=1) > 0).astype(np.float32)
+    db = 20 * np.log10(np.maximum(feat["rms"], 1e-9))
+    floor = float(np.percentile(db, 0.5))
+    act = np.clip((np.interp(ts, feat["ts"], db) - (floor + cfg.get("sil_db", 6.0))) / cfg.get("sil_span", 10.0), 0, 1).astype(np.float32)
+    # 响度项（--dyn）
+    rs = np.zeros(len(sq), np.float32); ra = np.zeros(len(ts), np.float32)
+    if cfg.get("w_dyn", 0) > 0:
+        inten = np.zeros(len(sq))
+        for e in events:
+            if e.get("grace") or e["duration"] <= 0:
+                continue
+            i0, i1 = int(e["q"] / step), int(np.ceil((e["q"] + e["duration"]) / step))
+            inten[i0:max(i0 + 1, i1)] += 10 ** (e.get("lev", -6.0) / 10)
+        on = inten > 0
+        order = np.argsort(np.argsort(inten[on]))
+        rs[on] = (order + 0.5) / on.sum()
+        pw = uniform_filter1d(np.maximum(feat["rms"], 1e-9) ** 2, size=max(1, int(round(.2 / (feat["ts"][1] - feat["ts"][0])))), mode="nearest")
+        dba = np.interp(ts, feat["ts"], 10 * np.log10(pw))
+        ra = ((np.argsort(np.argsort(dba)) + 0.5) / len(dba)).astype(np.float32)
+    tail = (cfg["tempo_weight"], cfg["ratio"][0], cfg["ratio"][1], i_free, cfg["w_att"], cfg["w_un"],
+            relax, float(cfg.get("relax_mult", 1.0)), snd, act, float(cfg.get("w_sil", 0.0)), float(cfg.get("w_rest", 0.0)),
+            rs, ra, float(cfg.get("w_dyn", 0.0)), float(cfg.get("dyn_dz", 0.3)))
     # 第一遍：没被认领的帧先按 0 计（终点会偏早），只为量出路线上的典型代价 c0；第二遍用 c0/2 每帧
     path, pc = tempo_dtw(*args, 0.0, *tail)
     if not len(path):
@@ -192,7 +243,179 @@ def level_a(events, feat, lo, hi, gq, gt, qend, cons, cfg):
     if not len(path):
         raise RuntimeError("A 级没有可行路线")
     return sq[path[:, 0]], ts[path[:, 1]], dict(step_q=step, hop=hop, halfwidth=cfg["halfwidth"], c0=round(c0, 3),
-                                                 cells=len(sq) * (2 * width + 1), rows=len(sq))
+                                                 cells=len(sq) * (2 * width + 1), rows=len(sq), relaxed_rows=int(relax.sum()),
+                                                 silent_frames=int((act < 0.5).sum()), floor_db=round(floor, 1))
+
+
+def refine_chain2(events, ts, rise, lo, qgrid, tgrid, constraints, config, pauses=(), adapt=True, act=None, robust=True):
+    """逐起音有序链（score-sync-video 的 refine_attack_chain 的改版；原函数在 vendor_ssv 里未改，--chain2 才用这个）。
+    原函数相邻两起音的"预期间隔" = 记谱间隔 × 前后 ±8 拍平滑后的速度，间隔大于预期 2.8 倍直接判为不可能。
+    换气、延长号、静默之后的长停顿因此被压短，重新进入总是提前（马2：第一乐章第 254、291、293、441 小节，第四乐章第 5 小节，
+    A 级本来对的地方被链拉早 0.2–1.4 秒）。改两处：
+      adapt：A 级（引导）自己在这两个起音之间给出的间隔 eA 明显偏离平滑值 em（eA/em 不在 0.55–1.8 内，且相差 > 0.25 秒）时，以 eA 为预期；
+      pauses：跨过延长号/换气/Cäsur 的间隔不设上限，放慢不罚（只罚比预期快）。
+      act（每个 10 毫秒帧"离底噪多远"，0–1）：候选起音的证据乘上它其后 50–100 毫秒的 act——底噪里按音高算出的"起音"是噪声的随机起伏
+        （马2 第一乐章第 254 小节：渐弱到听不见的 6 秒静默里，链抓了 675.38 秒的噪声峰，真正的重新进入在 677.0 秒）。
+    其余（候选峰、证据、罚分 4·ln²、精确约束）与原函数相同。"""
+    from collections import Counter
+    from scipy.signal import find_peaks
+    from score_sync.alignment_pipeline import attacks
+    groups = {}
+    for event in attacks(events):
+        groups.setdefault(float(event["q"]), Counter())[int(event["pitch"])] += 1
+    qs = np.array(sorted(groups), dtype=float)
+    seed = np.interp(qs, qgrid, tgrid)
+    left, right = np.maximum(qgrid[0], qs - 8), np.minimum(qgrid[-1], qs + 8)
+    rates = np.maximum(.05, (np.interp(right, qgrid, tgrid) - np.interp(left, qgrid, tgrid)) / np.maximum(.01, right - left))
+    halfwidth, tempo_weight = float(config.get("attack_halfwidth_seconds", 2.)), float(config.get("tempo_weight", 4.))
+    pe = np.array(sorted(p_ for s_, e_, p_ in pauses)) if len(pauses) else np.zeros(0)   # 停顿点：音尾
+    # 局部速度：原函数取 ±8 拍内引导的平均斜率。一个长停顿（第四乐章第 3 小节延长号 + Cäsur，约 12 秒）会把周围十几个起音的
+    # 预期间隔都拉长，所以这里算平均斜率时把"跨过停顿记号"的那几段间隔剔掉；没有停顿记号时与原函数相同
+    dq_, dt_ = np.diff(qs), np.diff(seed)
+    cr_ = np.array([bool(len(pe)) and bool(np.any((pe > qs[k] + 1e-6) & (pe <= qs[k + 1] + 1e-6))) for k in range(len(qs) - 1)], bool)
+    med_rate = rates.copy()
+    if cr_.any():
+        cq_ = np.r_[0, np.cumsum(np.where(cr_, 0, dq_))]; ct_ = np.r_[0, np.cumsum(np.where(cr_, 0, dt_))]
+        lo_ = np.searchsorted(qs, qs - 8); hi_ = np.searchsorted(qs, qs + 8, side="right") - 1
+        num, den = ct_[hi_] - ct_[lo_], cq_[hi_] - cq_[lo_]
+        ok = den > 0.5
+        med_rate[ok] = num[ok] / den[ok]
+    med_rate = np.maximum(med_rate, .05)
+    nodes, backs, costs = [], [], None
+    evidence = np.log1p(rise)
+    if act is not None:
+        k5, k10 = int(round(.05 / (ts[1] - ts[0]))), int(round(.10 / (ts[1] - ts[0])))
+        post = np.maximum(np.r_[act[k5:], np.full(k5, act[-1])], np.r_[act[k10:], np.full(k10, act[-1])])
+        evidence = evidence * post[:, None]
+    n_adapt = n_pause = 0
+    for i, q in enumerate(qs):
+        ii = np.flatnonzero(abs(ts - seed[i]) < halfwidth)
+        if not len(ii):
+            raise ValueError(f"Empty audio candidate window at q={q}")
+        ps = np.array(list(groups[q])) - lo
+        weights = np.sqrt(np.array(list(groups[q].values()), dtype=float)); weights /= weights.sum()
+        ev = evidence[ii][:, ps] @ weights
+        peaks = find_peaks(ev, prominence=.01, distance=2)[0]
+        candidate = np.unique(np.r_[peaks, np.arange(0, len(ii), 3)])
+        times, support = ts[ii[candidate]], ev[candidate]
+        if q in constraints:
+            target = constraints[q]["seconds"]
+            keep = abs(times - target) < constraints[q]["tolerance_seconds"]
+            times, support = times[keep], support[keep]
+            if constraints[q].get("exact"):
+                times, support = np.array([], float), np.array([], float)
+            times = np.r_[times, target]
+            support = np.r_[support, float(np.interp(target, ts[ii], ev))]
+            order = np.argsort(times); times, support = times[order], support[order]
+        elif i == len(qs) - 1:
+            keep = abs(times - seed[i]) < float(config.get("last_attack_halfwidth_seconds", .30))
+            times, support = times[keep], support[keep]
+        if not len(times):
+            raise ValueError(f"No candidate within reviewed/terminal range at q={q}")
+        local = -support + .02 * ((times - seed[i]) / halfwidth) ** 2
+        if i:
+            dt = times[:, None] - nodes[-1]["times"][None, :]
+            if q in constraints and qs[i - 1] in constraints:
+                expected = constraints[q]["seconds"] - constraints[qs[i - 1]]["seconds"]
+            else:
+                expected = (q - qs[i - 1]) * np.median((med_rate if robust else rates)[max(0, i - 4):i + 5])
+                if adapt:
+                    eA = seed[i] - seed[i - 1]
+                    # 只认真正的停顿/挤压：比例越界且绝对差 > 0.25 秒（短间隔在 30 毫秒网格上本身有噪声，舒9 终乐章的快速重复音会误触发）
+                    if eA > 0.01 and not (0.55 <= eA / expected <= 1.8) and abs(eA - expected) > 0.25:
+                        expected = eA; n_adapt += 1
+            crosses = len(pe) and np.any((pe > qs[i - 1] + 1e-6) & (pe <= q + 1e-6))
+            lr = np.log(np.maximum(dt, .001) / expected)
+            if crosses:
+                n_pause += 1
+                penalty = tempo_weight * np.minimum(lr, 0) ** 2
+                penalty[dt < max(.008, expected * .35)] = np.inf
+            else:
+                penalty = tempo_weight * lr ** 2
+                penalty[(dt < max(.008, expected * .35)) | (dt > expected * 2.8 + .02)] = np.inf
+            mat = costs[None, :] + penalty; back = mat.argmin(1)
+            costs = local + mat[np.arange(len(times)), back]
+        else:
+            costs, back = local, np.full(len(times), -1)
+        if not np.any(np.isfinite(costs)):
+            raise ValueError(f"No ordered pitch-attack path at q={q}")
+        nodes.append(dict(q=float(q), times=times, support=support, seed=float(seed[i])))
+        backs.append(back)
+    k = int(np.argmin(costs)); selected = []
+    for i in range(len(qs) - 1, -1, -1):
+        selected.append(float(nodes[i]["times"][k]))
+        k = backs[i][k]
+    log(f"chain2：按引导改预期间隔 {n_adapt} 处，跨停顿记号的间隔 {n_pause} 处")
+    return qs, np.array(selected[::-1]), None
+
+
+def pause_spans(mv, rows):
+    """谱面停顿记号 → [(起, 止, 停顿点)]：A 级放宽的行 = 延长号整个音（含其后 1/4 拍）/ 换气、Cäsur 音尾最后 1/2 拍到其后 1/4 拍；
+    停顿点 = 音尾（起音链里跨过它的间隔不设上限）。"""
+    from score_marks import score_marks
+    bypos = {}
+    for k, r in enumerate(rows):
+        bypos.setdefault(r["position"], []).append(k)
+    out = set()
+    for pos, off, dur, kind in score_marks(mv):
+        for k in bypos.get(pos, []):
+            q0 = rows[k]["q_start"] + off
+            if kind == "fermata":
+                out.add((round(q0, 4), round(q0 + dur + .25, 4), round(q0 + dur, 4)))
+            else:
+                out.add((round(q0 + dur - min(dur, .5), 4), round(q0 + dur + .25, 4), round(q0 + dur, 4)))
+    return sorted(out)
+
+
+def coarse_block(events, feat, q0, t0, q1, t1, lo, hi, max_axis=4000):
+    """两个可靠端点之间重新做一遍粗 DTW，不输入任何旧表时刻（2026-11-27 晚，--fresh-guide）。
+    移植自 score-sync-video（MIT）scripts/score_sync/advanced_alignment/full_alignment_core.py 的 coarse_block
+    （2026-11-09 版）：状态/起音 0.8/0.2，标准 DTW 允许 (1,0)/(0,1) 零步（小罚 0.02）以容纳长音和延长号。
+    返回 (q 数组, 秒数组)，两端钉在给定端点。"""
+    import librosa
+    from scipy.ndimage import gaussian_filter1d
+    from score_sync.alignment import occupancy, descriptor
+    from score_sync.alignment_pipeline import attacks
+    nq = max(3, min(max_axis, int(np.ceil((q1 - q0) / .125)) + 1))
+    nt = max(3, min(max_axis, int(np.ceil((t1 - t0) / .04)) + 1))
+    sq = np.linspace(q0, q1, nq); tt = np.linspace(t0, t1, nt); step = (q1 - q0) / (nq - 1)
+    ev = [dict(e, q=e["q"] - q0) for e in events if not (e["q"] + e["duration"] <= q0 or e["q"] > q1)]
+    occ = occupancy(ev, q1 - q0, lo, hi, step)[:nq]
+    if len(occ) < nq:
+        occ = np.vstack([occ, np.zeros((nq - len(occ), occ.shape[1]), occ.dtype)])
+    x = descriptor(occ, lo)
+    y = descriptor(np.stack([np.interp(tt, feat["ct"], feat["cqt"][:, p]) for p in range(hi - lo + 1)], axis=1), lo)
+    av = np.zeros_like(occ)
+    for e in attacks(ev):
+        i = round(e["q"] / step)
+        if 0 <= i < len(av):
+            av[i, int(e["pitch"]) - lo] = 1
+    def _n(v):
+        return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)
+    av = _n(gaussian_filter1d(av, .7, axis=0))
+    bv = _n(np.stack([np.interp(tt, feat["ts"], np.log1p(feat["rise"][:, p])) for p in range(hi - lo + 1)], axis=1))
+    cost = np.clip(.8 * (1 - x @ y.T) + .2 * (1 - av @ bv.T), 0, 2).astype(np.float32)
+    _, path = librosa.sequence.dtw(C=cost, step_sizes_sigma=np.array([[1, 1], [1, 0], [0, 1]]),
+                                   weights_add=np.array([0, .02, .02]), backtrack=True)
+    path = path[::-1]
+    q = sq[path[:, 0]]; t = tt[path[:, 1]]
+    uq = np.unique(q); ut = np.array([np.median(t[q == v]) for v in uq])
+    ut[0], ut[-1] = t0, t1
+    return uq, strictly_inc(ut)
+
+
+def fresh_guide(events, feat, lo, hi, fits, max_axis=4000):
+    """fits：[(q, 秒)] 有序可靠端点（含首尾）。逐段 coarse_block 拼成整乐章引导。"""
+    fits = sorted(fits)
+    gq, gt = [], []
+    for (q0, t0), (q1, t1) in zip(fits, fits[1:]):
+        if q1 - q0 < 1e-6 or t1 <= t0:
+            continue
+        bq, bt = coarse_block(events, feat, q0, t0, q1, t1, lo, hi, max_axis)
+        if gq:
+            bq, bt = bq[1:], bt[1:]
+        gq += list(bq); gt += list(bt)
+    return np.array(gq), strictly_inc(np.array(gt))
 
 
 def strictly_inc(t, eps=1e-4):
@@ -218,6 +441,19 @@ def main():
     ap.add_argument("--w-un", type=float, default=LEVEL_A["w_un"])
     ap.add_argument("--every-bars", type=int, default=LEVEL_A["every_bars"])
     ap.add_argument("--band-a", type=float, default=LEVEL_A["halfwidth"])
+    # 2026-11-27 新增，默认都关（= 原来的结果）；--improved 一次打开推荐组合（评测见 analysis/对齐方法改进_20261127.md）
+    ap.add_argument("--pause", action="store_true", help="延长号/换气/Cäsur 处放开速度上限（A 级与起音链）")
+    ap.add_argument("--relax-mult", type=float, default=4.0, help="--pause 时 A 级放慢上限的倍数")
+    ap.add_argument("--chain2", action="store_true", help="起音链用改版：引导明显放慢/加快处按引导的间隔作预期")
+    ap.add_argument("--silence", type=float, default=0.0, help="静默状态权重 w_sil（谱面有音、录音静默的罚分）；w_rest 取同值")
+    ap.add_argument("--gate", action="store_true", help="起音链：起音之后 50–100 毫秒仍贴着底噪的候选不算（需 --chain2）")
+    ap.add_argument("--dyn", type=float, default=None, help="响度项权重 w_dyn（谱面力度/音数 vs 录音电平，分位数之差超过死区才罚）")
+    ap.add_argument("--dyn-dz", type=float, default=0.3)
+    ap.add_argument("--improved", action="store_true", help="= --pause --chain2 --gate --dyn 0.5（推荐；--dyn 0 可单独关掉响度项）")
+    ap.add_argument("--fresh-guide", action="store_true",
+                    help="（11-27 晚）A 级引导不用旧表：在钉点/锚点/首尾之间逐段重做粗 DTW（score-sync-video advanced coarse_block）；"
+                         "旧表只提供小节结构和末起音的大致时刻。配 --band-a 16 用")
+    ap.add_argument("--ratio-max", type=float, default=None, help="A 级相对引导速度可放慢的上限（默认 3.5）")
     a = ap.parse_args()
     mv = a.mv
     out = ROOT / a.out
@@ -234,7 +470,7 @@ def main():
             if off >= r["q_len"] - 1e-6:
                 continue
             events.append(dict(q=r["q_start"] + off, duration=dur, pitch=midi, tie_stop=tie_stop,
-                               grace=grace or dur <= 0, is_player=True, row=k))
+                               grace=grace or dur <= 0, is_player=True, row=k, part=pi, pos=pos, off=off))
     events.sort(key=lambda e: e["q"])
     qstart = np.array([r["q_start"] for r in rows]); qlen = np.array([r["q_len"] for r in rows])
     qend = float(qstart[-1] + qlen[-1])
@@ -279,9 +515,48 @@ def main():
                                                             "sec": [round(float(x), 4) for x in t]}), encoding="utf-8")
 
     # ---- A 级：只取引导的大致走向
-    idx = sorted(set(list(range(0, len(rows), a.every_bars)) + [0]))
+    # 2026-11-28：钉了起点的行也进引导（只隔 8 小节取点时，钉点附近的插值可能低于钉点，correct_guide 报“不单调”）
+    pinned_rows = {int(k) for k in man.get("pins", {})}
+    idx = sorted(set(list(range(0, len(rows), a.every_bars)) + [0]) | {k for k in pinned_rows if 0 <= k < len(rows)})
     gq = np.append(qstart[idx], qend); gt = strictly_inc(np.append(t_bar[idx], t_end))
+    if a.improved:
+        a.pause = a.chain2 = a.gate = True
+        if a.dyn is None:
+            a.dyn = 0.5
+    a.dyn = a.dyn or 0.0
+    pauses = pause_spans(mv, rows) if a.pause else []
+    if a.pause:
+        log(f"停顿记号 {len(pauses)} 处（延长号/换气/Cäsur）")
+    if a.fresh_guide:
+        q_last0 = max(e["q"] for e in events if not e["tie_stop"] and not e["grace"])
+        fits = {qstart[0]: float(t_bar[0])}
+        for q, c in cons.items():
+            if c.get("exact"):
+                fits[q] = c["seconds"]
+        fits[q_last0] = float(np.interp(q_last0, qstart, t_bar))      # 末起音：旧表大致时刻（只作端点）
+        fits[qend] = float(t_end)
+        fl = sorted(fits.items())
+        fl = [p for i, p in enumerate(fl) if i == 0 or (p[0] > fl[i - 1][0] and p[1] > fl[i - 1][1])]
+        t0 = time.time()
+        gq, gt = fresh_guide(events, feat, lo, hi, fl)
+        dg = np.interp(qstart, gq, gt) - t_bar
+        log(f"新引导（粗 DTW，{len(fl)} 个端点，{time.time()-t0:.0f} 秒）：相对旧表 |Δ| 中位 {np.median(abs(dg)):.2f} 秒，>3 秒 {int((abs(dg)>3).sum())} 个小节，最大 {abs(dg).max():.1f} 秒")
+        save("guide_fresh", gq, gt)
     cfgA = dict(LEVEL_A); cfgA["halfwidth"] = a.band_a; cfgA["w_att"] = a.w_att; cfgA["w_un"] = a.w_un
+    if a.ratio_max:
+        cfgA["ratio"] = (cfgA["ratio"][0], a.ratio_max)
+    cfgA.update(pauses=pauses, relax_mult=a.relax_mult if a.pause else 1.0, w_sil=a.silence, w_rest=a.silence, w_dyn=a.dyn, dyn_dz=a.dyn_dz)
+    if a.dyn:
+        # 每个音的力度：本声部此前最近的力度记号（没有时按 mf）
+        from score_marks import score_dynamics
+        dyn = {}
+        for pi_, pos_, off_, v_ in score_dynamics(mv):
+            dyn.setdefault(pi_, []).append((pos_, off_, v_))
+        for e in events:
+            lst = dyn.get(e["part"], [])
+            k_ = bisect.bisect_right(lst, (e["pos"], e["off"] + 1e-6, 99)) - 1
+            e["lev"] = lst[k_][2] if k_ >= 0 else -6.0
+        log(f"响度项：力度记号 {sum(len(v) for v in dyn.values())} 个，w_dyn={a.dyn}，死区 {a.dyn_dz}")
     t0 = time.time()
     qa, ta, par = level_a(events, feat, lo, hi, gq, gt, qend, cons, cfgA)
     dA = np.interp(qstart, qa, ta) - t_bar
@@ -311,7 +586,14 @@ def main():
         qd = qa[keep]; td = correct_guide(qd, strictly_inc(ta[keep]), {q: c for q, c in cons.items() if q <= qd[-1]})
 
     # ---- C 级：逐起音有序链
-    qs, tt, chain = refine_attack_chain(events, feat["ts"], feat["rise"], lo, qd, td, cons, cfgB)
+    if a.chain2:
+        act = None
+        if a.gate:
+            db = 20 * np.log10(np.maximum(feat["rms"], 1e-9)); fl = float(np.percentile(db, 0.5))
+            act = np.clip((db - (fl + 6.0)) / 10.0, 0, 1)
+        qs, tt, chain = refine_chain2(events, feat["ts"], feat["rise"], lo, qd, td, cons, cfgB, pauses=pauses, act=act)
+    else:
+        qs, tt, chain = refine_attack_chain(events, feat["ts"], feat["rise"], lo, qd, td, cons, cfgB)
     qq = list(qs); tl = list(tt)
     for q, c in cons.items():
         if not c.get("exact"):
@@ -337,7 +619,8 @@ def main():
         new_rows.append(nr)
     res = dict(g)
     res.update(measures=new_rows, refined_from=a.guide,
-               method=g.get("method", "") + " ｜ align3：score-sync-video 带状 DTW 三级（±10 秒/30 毫秒，引导每 8 小节取一点 → ±3 秒/10 毫秒 → 逐起音链）")
+               method=g.get("method", "") + " ｜ align3：score-sync-video 带状 DTW 三级（±10 秒/30 毫秒，引导每 8 小节取一点 → ±3 秒/10 毫秒 → 逐起音链）"
+                          + (f"；选项 pause={a.pause} chain2={a.chain2} gate={a.gate} dyn={a.dyn} silence={a.silence}" if (a.pause or a.chain2 or a.silence or a.dyn) else ""))
     mp = out / f"m{mv}_measures.json"
     mp.write_text(json.dumps(res, ensure_ascii=False, indent=0), encoding="utf-8")
     # 指纹：build_score.py 用 ssv_align.inputs_digest 核对；这里按“把本次小节表放到 align/m<N>_measures.json 之后”的指纹写

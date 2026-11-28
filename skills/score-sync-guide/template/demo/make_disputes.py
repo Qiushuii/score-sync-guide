@@ -52,7 +52,7 @@ def regions(rows: list) -> list[tuple[int, int]]:
 def plan() -> list[dict]:
     man = {m["id"]: m for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
     clips = []
-    for mv in (1, 2, 3, 4):
+    for mv in (1, 2, 3, 4, 5):
         rows = json.loads((ROOT / "align" / f"m{mv}_measures.json").read_text(encoding="utf-8"))["measures"]
         st = json.loads((ROOT / man[mv]["structure"]).read_text(encoding="utf-8"))
         n_pos = st["n_measures"]
@@ -102,7 +102,7 @@ def render(c: dict) -> None:
     subprocess.run([PY, "-X", "utf8", "-W", "ignore", str(DEMO / "build_score.py"), "--movement", str(c["mv"]),
                     "--range", c["range"], "--out", str(build), "--first-row", str(c["k0"]), "--last-row", str(c["k1"])],
                    check=True, stdout=subprocess.DEVNULL)
-    q = "intro=0&cards=0&caption=" + urllib.parse.quote(c["caption"])
+    q = "intro=0&cards=0&mnum=1&caption=" + urllib.parse.quote(c["caption"])
     cmd = [PY, "-X", "utf8", str(DEMO / "render_frames.py"), "--data", f"{BUILD}/data.js", "--query", q,
            "--t-start", str(-LEAD), "--out", str(c["out"]), "--frames", str(DEMO / f"frames_{BUILD}"), "--jpeg"]
     if os.environ.get("RENDER_PORT"):
@@ -141,6 +141,8 @@ def concat(clips: list[dict]) -> pathlib.Path:
         t += d
     (CLIPS / "chapters.txt").write_text("\n".join(meta) + "\n", encoding="utf-8")
     out = DEMO / ("复查片段.mp4" if clips and clips[0]["out"].name.startswith("spot_") else "争议片段合集.mp4")
+    if os.environ.get("DISPUTE_OUT"):          # 2026-11-27：指定输出文件名，免得覆盖以前的合集
+        out = DEMO / os.environ["DISPUTE_OUT"]
     subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
                     "-i", str(CLIPS / "chapters.txt"), "-map", "0:v", "-map", "0:a", "-map_metadata", "1",
                     "-map_chapters", "1", "-c", "copy",

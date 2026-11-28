@@ -43,18 +43,43 @@ def inputs_digest(mv):
     return h.hexdigest()
 
 
+NOTES_VER = "2026-11-27 hidden-notes"      # 读谱规则改了就改这个字符串，缓存自动重建
+
+
+def score_src(mv):
+    """本乐章谱面文件（scores_fixed/ 优先）。"""
+    man = {m["id"]: m for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
+    src = ROOT / "scores_fixed" / man[mv]["score"]
+    return src if src.exists() else ROOT / man[mv]["score"]
+
+
+def cached(cache, mv, ver):
+    """谱面缓存：旁边的 .sig 记着"谱面文件内容 + 读谱规则版本"的指纹，换谱或改规则后自动失效。
+    （2026-11-27：原来只按乐章号命名，换谱后照样读旧谱的结果——align.py 的粗对齐缓存就出过这个错。）
+    返回 (已有结果或 None, 指纹)。"""
+    import hashlib
+    sig = hashlib.sha256(score_src(mv).read_bytes() + ver.encode()).hexdigest()[:16]
+    sf = cache.with_suffix(".sig")
+    if cache.exists() and sf.exists() and sf.read_text(encoding="utf-8").strip() == sig:
+        return json.loads(cache.read_text(encoding="utf-8")), sig
+    return None, sig
+
+
+def cache_put(cache, sig, data):
+    cache.write_text(json.dumps(data), encoding="utf-8")
+    cache.with_suffix(".sig").write_text(sig, encoding="utf-8")
+
+
 def score_notes(mv):
-    """[pos, off, dur, midi, part, tie_stop]，缓存到 out/notes_ties_m<N>.json。"""
+    """[pos, off, dur, midi, part, tie_stop, grace]，缓存到 out/notes_ties_m<N>.json（.sig 不符时重建）。"""
     cache = ROOT / "out" / f"notes_ties_m{mv}.json"
-    if cache.exists():
-        return json.loads(cache.read_text(encoding="utf-8"))
+    hit, sig = cached(cache, mv, NOTES_VER)
+    if hit is not None:
+        return hit
     import warnings
     warnings.filterwarnings("ignore")
     import music21 as m21
-    man = {m["id"]: m for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
-    src = ROOT / "scores_fixed" / man[mv]["score"]
-    if not src.exists():
-        src = ROOT / man[mv]["score"]
+    src = score_src(mv)
     sc = m21.converter.parse(str(src)).toSoundingPitch()
     out = []
     for pi, p in enumerate(sc.parts):
@@ -67,11 +92,17 @@ def score_notes(mv):
                 ps = n.pitches if n.isChord else (n.pitch,)
                 notes = n.notes if n.isChord else (n,)
                 for x, nn in zip(ps, notes):
+                    # 隐形音（<notehead>none</notehead>、print-object="no"）不演奏：手工谱常拿它们做回放/排版的技巧
+                    # （马2 第一乐章第 1 小节 15 个声部各一个、第 225–241 小节弦乐里一批），当成真音符会把模板带偏。2026-11-27
+                    # music21 把 <notehead>none</notehead> 读成 notehead=None（普通音是 'normal'）
+                    hidden = getattr(nn, "notehead", "normal") in (None, "none") or getattr(n, "notehead", "normal") in (None, "none")
+                    if hidden or nn.style.hideObjectOnPrint or n.style.hideObjectOnPrint:
+                        continue
                     tie = nn.tie if nn.tie is not None else n.tie
                     ts = tie is not None and tie.type in ("stop", "continue")
                     out.append([pos, float(n.getOffsetInHierarchy(m)), float(n.duration.quarterLength),
                                 int(round(x.ps)), pi, ts, bool(n.duration.isGrace)])
-    cache.write_text(json.dumps(out), encoding="utf-8")
+    cache_put(cache, sig, out)
     return out
 
 

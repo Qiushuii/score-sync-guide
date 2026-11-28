@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>马勒六 · 第二乐章演示片段</title>
+<title>马勒第二 · 跟谱听</title>
 <!-- 演示播放页：页面只负责"给定时刻 t 画出这一帧"（window.renderAt），由 render_frames.py 逐帧截图。
      t 以秒计，0 = 第二乐章第 0 小节开头；t < 0 是乐章间过渡动画。
      画面时间按谱面速度（Verovio 时间表），尚未与录音对齐。 -->
@@ -84,7 +84,20 @@
   #cardB h2 { font-size: 20px; font-weight: 600; margin: 6px 0 8px; color: #5b564d; }
   .card p { font-size: 21px; line-height: 1.75; margin-bottom: 10px; }   /* 2026-11-08 由 19 加大到 21，视频上更易读，卡片也更满 */
   #cardB p { font-size: 17px; line-height: 1.7; color: #5b564d; }
-  #caption { flex: none; background: #fff3d1; border: 1px solid #e0c56e; border-radius: 10px; padding: 18px 22px;
+  /* 歌词框（2026-11-26）：解析卡和曲式卡之间。德文（斜体衬线）+ 中文，上方一行小字标明谁在唱。高度随显隐长出来，解析卡跟着缩短 */
+  #cards { gap: 0; }
+  #cardB { margin-top: 22px; }
+  #cardA { margin-bottom: 0; }
+  #cardL { flex: none; height: 0; overflow: hidden; margin-top: 0; background: #fffdf8; border: 1px solid #e6d9bd; border-radius: 10px;
+    box-shadow: 0 2px 10px rgba(60,50,30,.06); box-sizing: border-box; opacity: 0; display: none; }
+  #cardLin { padding: 14px 24px 16px; }
+  #lyWho { font-size: 14px; letter-spacing: 3px; color: var(--muted); margin-bottom: 8px; }
+  #lyDe { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 21px; line-height: 1.5; color: #2b2823; margin-bottom: 8px; }
+  #cardL.long #lyDe { font-size: 18px; line-height: 1.4; margin-bottom: 6px; }
+  #cardL.long #lyZh { font-size: 18px; line-height: 1.5; }
+  #cardL.long #cardLin { padding: 12px 24px 12px; }
+  #lyZh { font-family: "Noto Serif SC", "Source Han Serif SC", "SimSun", serif; font-size: 20px; line-height: 1.6; color: #5b564d; }
+  #caption { flex: none; margin-bottom: 22px; background: #fff3d1; border: 1px solid #e0c56e; border-radius: 10px; padding: 18px 22px;
     font-size: 24px; line-height: 1.5; font-weight: 600; color: #4a3b00; white-space: pre-line; }
   #opinionBox { margin-top: 14px; background: var(--card2);
     border: 1px dashed #cbbfa8; border-radius: 8px; padding: 12px 16px; display: none; }
@@ -132,7 +145,7 @@
 </head>
 <body>
 <div id="top">
-  <div class="title"><b>马勒 · 第六交响曲</b><span class="sep"></span><span id="topTitle"><span class="zh" id="topZh"></span><span class="tr" id="topTr"></span><span class="it" id="topIt"></span></span></div>
+  <div class="title"><b>马勒 · 第二交响曲《复活》</b><span class="sep"></span><span id="topTitle"><span class="zh" id="topZh"></span><span class="tr" id="topTr"></span><span class="it" id="topIt"></span></span></div>
   <div class="demo" id="demoNote">演示片段 · 画面按谱面速度，未与录音对齐 · 无声 · 小节号按本谱</div>
 </div>
 
@@ -167,6 +180,7 @@
       <div class="opb" id="opBody"></div>
     </div>
   </div>
+  <div class="card" id="cardL"><div id="cardLin"><div id="lyWho"></div><div id="lyDe"></div><div id="lyZh"></div></div></div>
   <!-- 小卡片：始终显示本乐章的段落结构（不被个人听感遮住） -->
   <div class="card" id="cardB">
     <div id="structView">
@@ -211,7 +225,7 @@ window.INTRO_SEC = INTRO;              // render_frames.py 读它，决定从哪
 const GROUP_COLOR = { "木管": "#6a994e", "铜管": "#d08c2e", "打击乐": "#8a8478", "竖琴与键盘": "#9c6fb0", "弦乐": "#3d5a80" };
 
 // 全曲进度条：四个乐章的录音时长（秒，来自 manifest）
-const MOVEMENTS = [["第一乐章", 1436], ["第二乐章 Andante", 897], ["第三乐章 谐谑曲", 784], ["第四乐章 终曲", 1850]];
+const MOVEMENTS = [["第一乐章", 1245.2], ["第二乐章", 564.5], ["第三乐章 谐谑曲", 681.6], ["第四乐章 原光", 304.2], ["第五乐章 终曲", 2082.7]];   // 马2（2026-11-26，录音时长取自 manifest）
 
 const D = window.SCORE;
 const MV = D.movement;
@@ -222,6 +236,7 @@ const CARDS = D.cards || null;
 const cardInner = document.getElementById("cardInner");
 const focusIdx = names => D.parts.map((p, i) => names.some(n => (p.zh || "").startsWith(n)) ? i : -1).filter(i => i >= 0);
 const esc = x => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+let lyChars = [];
 let shownCard = null;
 function showCard(c) {
   if (c === shownCard) return; shownCard = c;
@@ -237,13 +252,14 @@ document.getElementById("topZh").textContent = D.title[0]; document.getElementBy
 document.getElementById("mvtBig").textContent = D.title[0];
 document.getElementById("mvtSub").textContent = D.title[1];
 if (MV === 1) document.querySelector("#mvtTitle .kicker").style.visibility = "hidden";   // 第一乐章接在片头封面后面，不是"下一乐章"
-document.title = "马勒六 · " + D.title[0] + "演示片段";
+document.title = "马勒第二 · " + D.title[0];
 if (MV !== 2 && !D.cards) document.getElementById("cardA").style.visibility = "hidden";   // 解析卡内容只写了第二乐章
 // 地址参数（争议片段合集等用）：intro=0 不要乐章间过渡、谱面一开始就在原位；caption=… 在右栏顶部显示大字说明；
 // cards=0 不显示解析卡
 const QS = new URLSearchParams(location.search);
 const NO_INTRO = QS.get("intro") === "0";
 const CONT = QS.get("cont") === "1";          // 全片分段渲染：本段接在上一段后面（不是乐章开头）
+const MNUM = QS.get("mnum") === "1";          // 复查片段：个位数为 0 或 5 的小节在最上面一行谱表上方标小节号，方便数小节（用户 2026-11-26）
 const FILM = QS.get("film") === "1";          // 全片：右上角不写"演示片段"
 if (QS.get("cards") === "0") document.getElementById("cardA").style.display = "none";
 if (QS.get("caption")) {
@@ -495,9 +511,19 @@ inner.querySelectorAll("g.bTrem").forEach(bt => {
 // ---------- 声部在场区间 ----------
 // 把每个声部的音符按"休止不超过 GAP_BARS 小节"合并成段；
 // 段的第一个音符进入视口右缘之前 LEAD 秒完成淡入，最后一个音符离开视口左缘后淡出。
+// 齐奏合并（2026-11-28）：build_score.py 标出某声部在哪些小节与同族编号更小的声部音符完全相同（dupM）。
+// 这些小节里的音不算“在场”，整段都在重复的声部就不单独占一行（谱表仍在，只是权重为 0）；领头声部的名字旁标“几部齐奏”。
+const UMEV = D.timemap.filter(e => e.measureOn).map(e => [e.tstamp / 1000, D.measureN[e.measureOn]]);
+function measNumAt(t) {               // 时刻 → 谱面小节号（音符起点可能比小节开头早几毫秒，放宽 10 毫秒）
+  let lo = 0, hi = UMEV.length - 1, k = 0;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (UMEV[m][0] <= t + 0.01) { k = m; lo = m + 1; } else hi = m - 1; }
+  return UMEV.length ? UMEV[k][1] : null;
+}
+const DUP = D.parts.map(p => new Set(p.dupM || []));
+const UNIM = D.parts.map(p => p.uniM || {});
 const segs = Array.from({ length: NP }, () => []);
 for (let i = 0; i < NP; i++) {
-  const ns = noteList.filter(n => n.staff === i).sort((a, b) => a.on - b.on);
+  const ns = noteList.filter(n => n.staff === i && !(DUP[i].size && DUP[i].has(measNumAt(n.on)))).sort((a, b) => a.on - b.on);
   let cur = null;
   ns.forEach(n => {
     if (cur && n.on - cur.lastOff <= GAP_BARS * BAR_SEC) { cur.lastOff = Math.max(cur.lastOff, n.off); cur.lastX = Math.max(cur.lastX, n.x); }
@@ -575,7 +601,9 @@ const origH = U2P(staffBot[0] - staffTop[0]);                       // 五线谱
 // 会让缩放倍数在接缝处跳变（2026-11-09 实测 2.70 与 3.01 倍谱表高度），所以全片模式固定为 2.8 倍谱表高度
 const origSlot = FILM ? origH * 2.8 : U2P((staffTop[NP - 1] - staffTop[0]) / (NP - 1));
 const SLOT_MIN = origSlot * 0.95, SLOT_MAX = origSlot * 1.45;
-const Z_MIN = 0.45;                    // 全奏时谱面整体缩小的下限
+const Z_MIN = 0.45;                    // （旧）全奏时谱面整体缩小的下限；2026-11-28 起改用下面两个
+const S_MIN = 0.6;                     // 行距最多收紧到 SLOT_MIN 的这个倍数（谱表之间只剩约 0.6 个谱表高的空）
+const Z_FLOOR = 0.3;                   // 整体缩小的下限
 // 纵向排布。行多到放不下时，不把谱面切成两半，而是整体等比缩小（谱表大小和间距一起缩，像镜头拉远），
 // 缩放倍数 z 随在场行数平滑变化；行少了再平滑放大回原尺寸。返回的 centers/rowCenter 是屏幕坐标。
 // 打击乐的单线谱（大鼓、小军鼓等）只有一条线，行高压到普通行的 ROW_1LINE 倍
@@ -587,8 +615,17 @@ function layout(t) {
   const rh = rw.map((wi, k) => wi * ROW_F[k]);                        // 行实际占用的高度（以普通行为 1）
   const total = rh.reduce((a, b) => a + b, 0);
   const avail = VH - 40;
-  const z = total * SLOT_MIN > avail ? Math.max(Z_MIN, avail / (total * SLOT_MIN)) : 1;
-  const slot = z < 1 ? SLOT_MIN * z : clamp(avail / Math.max(total, 1e-6), SLOT_MIN, SLOT_MAX);
+  // 2026-11-28（用户：行太密时最下面的谱表被挤出画面）：放不下时先收紧行距（最多到 S_MIN 倍，谱表大小不变），
+  // 还放不下再整体缩小；缩小下限从 0.45 降到 Z_FLOOR，保证全奏时所有在场的行都在画面里
+  let z = 1, slot;
+  if (total * SLOT_MIN <= avail) {
+    slot = clamp(avail / Math.max(total, 1e-6), SLOT_MIN, SLOT_MAX);
+  } else if (total * SLOT_MIN * S_MIN <= avail) {
+    slot = avail / total;
+  } else {
+    z = Math.max(Z_FLOOR, avail / (total * SLOT_MIN * S_MIN));
+    slot = SLOT_MIN * S_MIN * z;
+  }
   let y = (VH - slot * total) / 2;
   const rowCenter = rh.map(hi => { const c = y + slot * hi / 2; y += slot * hi; return c; });
   const centers = new Array(NP);
@@ -601,6 +638,22 @@ function layout(t) {
 const measEv = D.timemap.filter(e => e.measureOn);
 const measStarts = measEv.map(e => e.tstamp / 1000);
 const measNums = measEv.map((e, k) => { const n = D.measureN[e.measureOn]; return n === null || n === undefined ? M_FIRST + k : n; });
+// 小节号标签（mnum=1，复查片段用）：个位数为 0 或 5 的小节，在视口最上沿标出小节号，跟着谱面横向滚动（不依赖哪一行谱表在最上面）
+const mnumItems = [];
+if (MNUM) {
+  const layer = document.createElement("div");
+  layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:26px;pointer-events:none;z-index:5;overflow:hidden";
+  document.getElementById("viewport").appendChild(layer);
+  measures.forEach((m, k) => {
+    const n = D.measureN[m.id];
+    if (n === null || n === undefined || n <= 0 || n % 5 !== 0) return;
+    const st = m.querySelector("g.staff"); if (!st) return;
+    const L = staffLines(st); if (!L.length) return;
+    const el = document.createElement("div"); el.textContent = String(n);
+    el.style.cssText = "position:absolute;left:0;top:0;padding:0 6px;border-left:2px solid #2d5f9a;font:700 20px/24px Georgia,serif;color:#2d5f9a;background:rgba(250,248,243,.88);display:none;white-space:nowrap";
+    layer.appendChild(el); mnumItems.push({ el, u: Math.min(...L.map(l => l.x1)), k });
+  });
+}
 function measurePos(t) {               // 带小数的谱面小节号（如 4.5 = 第 4 小节过半）
   if (t <= 0 && !CONT) return measNums[0];      // 分段渲染的后续段：t=0 是乐曲中间，照常查找
   let k = 0; while (k + 1 < measStarts.length && measStarts[k + 1] <= t) k++;
@@ -611,6 +664,24 @@ function measurePos(t) {               // 带小数的谱面小节号（如 4.5 
 // ---------- 当前在奏的乐手编号 ----------
 // 共用行（几位乐手共用一行谱表）的显示名不带编号，编号取自谱面上的乐手标记（build_score.py 已解析）：
 // 取当前小节或之前最近一个写了编号的小节，把那一小节里的编号合起来显示，如"1·2·3 号"。
+// 齐奏合并的行名（用户 2026-11-28：直接写成“圆号 1,2,5”）：族名 + 领头与齐奏声部的编号；
+// 连续三个以上的整数写成 1–3；领头名字末尾的括注（如“（第1条）”）保留。有声部没有编号时返回 null（退回小字“共 N 部齐奏”）
+function uniName(lead, others) {
+  const fam = z => (z || "").replace(/（[^）]*）$|\([^)]*\)$/, "").trim().replace(/\s*[\d·.]+$/, "").trim();
+  const lz = D.parts[lead].zh || "", f = fam(lz), suf = (lz.match(/（[^）]*）$/) || [""])[0];
+  const nums = [lead, ...others].map(j => (D.parts[j].zh || "").replace(/（[^）]*）$/, "").trim().slice(f.length).trim());
+  if (!nums.every(x => x)) return null;
+  nums.splice(0, nums.length, ...new Set(nums));      // 同一件乐器的两行（竖琴左右手）编号相同，只写一次
+  nums.sort((x, y) => parseFloat(x) - parseFloat(y) || (x < y ? -1 : 1));
+  const out = [];
+  for (let i = 0; i < nums.length;) {
+    let j = i;
+    while (j + 1 < nums.length && /^\d+$/.test(nums[j + 1]) && /^\d+$/.test(nums[j]) && +nums[j + 1] === +nums[j] + 1) j++;
+    out.push(j - i >= 2 ? `${nums[i]}–${nums[j]}` : nums.slice(i, j + 1).join(","));
+    i = j + 1;
+  }
+  return `${f} ${out.join(",")}${suf}`;
+}
 function playersAt(i, mnum) {
   const marks = D.parts[i].marks || [];
   let lastM = null;
@@ -627,7 +698,7 @@ const nameEls = ROWS.map((r, k) => {
   const p = D.parts[MEMBERS[k][0]];
   const d = document.createElement("div");
   d.className = "pname";
-  d.innerHTML = `<span class="dot" style="background:${GROUP_COLOR[p.group] || "#999"}"></span>${p.zh}<span class="pl"></span>`;
+  d.innerHTML = `<span class="dot" style="background:${GROUP_COLOR[p.group] || "#999"}"></span><span class="nm">${p.zh}</span><span class="pl"></span>`;
   namesBox.appendChild(d); return d;
 });
 const nameOfPart = i => nameEls[ROWS.indexOf(ROW_OF[i])];
@@ -844,7 +915,7 @@ if (D.form) {
 // 画面延后量（毫秒）：听感上的起音（P-center）比物理起点晚，若红点测试觉得变红普遍抢拍，
 // 用地址参数 &delay=40 之类整体延后画面；默认 0。音频不动，只延后画面。
 const SYNC_DELAY = (Number(new URLSearchParams(location.search).get("delay")) || 0) / 1000;
-if (FILM) document.getElementById("demoNote").textContent = "小节号按本谱 · 乐谱来自社区 MusicXML，可能有个别错误";
+if (FILM) document.getElementById("demoNote").textContent = "小节号按电子谱，与印刷谱不同 · 电子谱为 MIDI 转谱，可能有个别错误";
 else if (D.audio) document.getElementById("demoNote").textContent =
   "演示片段 · 对齐结果为草稿（未逐小节人工核对）" + (SYNC_DELAY ? ` · 画面延后 ${Math.round(SYNC_DELAY * 1000)} 毫秒` : "") + " · 小节号按本谱";
 
@@ -890,6 +961,14 @@ window.renderAt = function (t) {
     }
   }
 
+  if (MNUM) mnumItems.forEach(it => {
+    const sx = scrollTx + z * U2P(it.u + PM[0]);
+    const show = mVis[it.k] && sx > -60 && sx < VW;
+    setS(it.el, "display", show ? "" : "none");
+    if (show) setS(it.el, "transform", `translateX(${sx.toFixed(1)}px)`);
+  });
+  if (MNUM && QS.get("dbg")) document.body.setAttribute("data-dbg", JSON.stringify(mnumItems.map(it => [it.k, mVis[it.k], scrollTx, z, it.u, PM[0], K, VW])));
+
   // 固定谱头：谱面开头滑到左缘（与谱头重合）之后才接上，接上那一刻两者位置完全一致
   const pinned = t >= 0 && sysLeft(tt, z) <= HDR_PAD * z;
   sticky.style.display = pinned ? "" : "none";
@@ -919,12 +998,36 @@ window.renderAt = function (t) {
     el.style.display = vis ? "" : "none";
     el.style.top = rowCenter[k] + "px";
     el.style.opacity = (t < 0 && !NO_INTRO ? 0 : rw[k]).toFixed(3);
+    el._nm = null;
     if (!vis) return;
     const main = MEMBERS[k].reduce((a, b) => (w[b] > w[a] ? b : a));
     // 淡入淡出途中的行很窄，只显示声部名，不显示乐手编号小字，免得和相邻行重叠
-    const pl = el.querySelector(".pl"), txt = rw[k] > 0.85 ? playersAt(main, Math.floor(mp + 1e-6)) : "";
+    const mi = Math.floor(mp + 1e-6);
+    let txt = rw[k] > 0.85 ? playersAt(main, mi) : "";
+    // 齐奏合并：本小节与领头声部完全相同、且自己那一行此刻不显示的声部
+    const um = (UNIM[main][mi] || []).filter(j => j !== main && w[j] < 0.005);
+    const un = um.length ? uniName(main, um) : null;
+    if (um.length && !un && rw[k] > 0.85) txt =(txt ? txt + " · " : "") + `共 ${um.length + 1} 部齐奏`;
+    const nm = el.querySelector(".nm"), nmTxt = un || D.parts[MEMBERS[k][0]].zh;
+    if (nm.textContent !== nmTxt) {               // 名字变长时缩小字号，免得伸出画面左边
+      nm.textContent = nmTxt; nm.style.fontSize = "";
+      if (el.scrollWidth > 136) nm.style.fontSize = Math.max(11, 17 * 128 / el.scrollWidth).toFixed(1) + "px";
+    }
+    const pl = el.querySelector(".pl");
     if (pl.textContent !== txt) pl.textContent = txt;
+    el._nm = nmTxt;
   });
+  // 同一件乐器的几行谱表（竖琴左右手、管风琴，用户 2026-11-28）名字相同：相邻几行都在场时名字只写一次，放在这几行中间
+  for (let k = 0; k < nameEls.length;) {
+    let j = k;
+    while (nameEls[k]._nm && j + 1 < nameEls.length && nameEls[j + 1]._nm === nameEls[k]._nm) j++;
+    if (j > k) {
+      nameEls[k].style.top = ((rowCenter[k] + rowCenter[j]) / 2) + "px";
+      nameEls[k].style.opacity = (t < 0 && !NO_INTRO ? 0 : Math.max(...rw.slice(k, j + 1))).toFixed(3);
+      for (let q = k + 1; q <= j; q++) nameEls[q].style.display = "none";
+    }
+    k = j + 1;
+  }
 
   // 正在发声的音符整个染红（带短渐变）；和弦的符干随和弦里任一音符变红
   noteList.forEach(n => paint(n.el, t >= 0 ? level(n.on, n.off, t) : 0));
@@ -991,6 +1094,49 @@ window.renderAt = function (t) {
     e.style.textShadow = "";   // 用户 2026-11-08：只变色、放大，不要光晕
   });
 
+  // 歌词框：当前时刻"正在唱"的行（同时有两行时取开始得较晚的一行）；出现前 0.3 秒、结束后 0.6 秒淡出；
+  // 框高度随淡入长出来（解析卡自动缩短），没有歌词时整张收起
+  {
+    const LY = D.lyrics || [];
+    const act = LY.filter(l => t >= l.t0 - 0.3 && t < l.t1 + 0.6).sort((x, y) => y.t0 - x.t0)[0] || null;
+    const cardL = document.getElementById("cardL");
+    if (act && act.id !== cardL.dataset.id) {
+      cardL.dataset.id = act.id;
+      document.getElementById("lyWho").textContent = act.who;
+      document.getElementById("lyZh").textContent = act.zh;
+      cardL.classList.toggle("long", act.de.length > 85);
+      // 德文逐字母：每个字母一个 span，阈值时刻 = 所在音节的起止时间内按字母顺序均分；没有音节时刻的行整行静态
+      const de = document.getElementById("lyDe"); de.textContent = ""; lyChars = [];
+      const S = act.syl.length;
+      for (let c = 0; c < act.de.length; c++) {
+        const sp = document.createElement("span"); sp.textContent = act.de[c]; de.appendChild(sp);
+        let thr = null;
+        if (S) {
+          let si = 0; while (si + 1 < S && act.syl[si + 1] <= c) si++;
+          const c0 = act.syl[si], c1 = si + 1 < S ? act.syl[si + 1] : act.de.length;
+          const letters = [...act.de.slice(c0, c1)].filter(ch => /[A-Za-zÄÖÜäöüß]/.test(ch)).length || 1;
+          const k = [...act.de.slice(c0, c)].filter(ch => /[A-Za-zÄÖÜäöüß]/.test(ch)).length;
+          const ts = act.st[si], te = si + 1 < S ? act.st[si + 1] : act.te;
+          thr = ts + (te - ts) * (k / letters);
+          if (c < c0) thr = ts;
+        }
+        lyChars.push({ sp, thr, v: -1 });
+      }
+    }
+    if (act) lyChars.forEach(ch => {      // 唱到的字母变红（0.12 秒渐变），之后保持红色直到这一行结束
+      const v = ch.thr === null ? 0 : Math.round(clamp((t - ch.thr) / 0.12, 0, 1) * 20);
+      if (v !== ch.v) { ch.v = v; ch.sp.style.color = v ? `rgb(${Math.round(43 + (209 - 43) * v / 20)},${Math.round(40 + (52 - 40) * v / 20)},${Math.round(35 + (43 - 35) * v / 20)})` : ""; }
+    });
+    const a = act ? Math.min(ramp(t, act.t0 - 0.3, act.t0 + 0.2), 1 - ramp(t, act.t1, act.t1 + 0.6)) * outro : 0;
+    if (a > 0.002) {
+      cardL.style.display = "block";
+      const hFull = document.getElementById("cardLin").offsetHeight + 2;
+      cardL.style.height = (hFull * a).toFixed(1) + "px";
+      cardL.style.marginTop = (22 * a).toFixed(1) + "px";
+      cardL.style.opacity = a.toFixed(3);
+    } else { cardL.style.display = "none"; cardL.style.marginTop = "0"; }
+  }
+
   // 个人听感：有就显示在解析卡底部（淡入淡出），解析卡正文不变
   const op = OPINIONS.find(o => t >= o.t0 - 0.6 && t < o.t1 + 0.6);
   const opBox = document.getElementById("opinionBox");
@@ -1032,7 +1178,23 @@ window.renderAt = function (t) {
 };
 
 window.READY = true;
-window.renderAt(-INTRO);
+if (QS.get("chk") === "1") {   // 检查：有歌词的时刻，解析卡文字是否装得下缩短后的卡（结果写进页面 #chk，用 --dump-dom 读）
+  const out = [];
+  (D.cards || []).forEach(c => {
+    (D.lyrics || []).forEach(l => {
+      const t = Math.max(c.t0 + 1, l.t0 + 1);
+      if (t < Math.min(c.t1, l.t1) - 1) {
+        window.renderAt(t + 1e3 * 0);
+        const A = document.getElementById("cardA"), inn = document.getElementById("cardInner");
+        // 段落是随时间淡入的，量的时候要等所有段落都出来：取卡片结束前一刻
+        window.renderAt(Math.min(c.t1, l.t1) - 1);
+        out.push([c.m0, l.id, inn.scrollHeight + 52, A.clientHeight].join(","));
+      }
+    });
+  });
+  const d = document.createElement("pre"); d.id = "chk"; d.textContent = "CHK\n" + out.join("\n"); document.body.appendChild(d);
+}
+window.renderAt(QS.get("t") !== null ? Number(QS.get("t")) : -INTRO);   // ?t= 只用于出静帧检查
 </script>
 </body>
 </html>

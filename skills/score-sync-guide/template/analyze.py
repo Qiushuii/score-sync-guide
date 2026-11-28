@@ -28,7 +28,7 @@ os.chdir(HERE)
 os.makedirs("out", exist_ok=True)
 
 GAP = 4  # 休止不超过这么多小节，视为声部仍在场
-REPORT = open("report.txt", "w", encoding="utf-8-sig")
+REPORT = open("report.txt" if len(sys.argv) < 2 else "report_partial.txt", "w", encoding="utf-8-sig")  # 带文件参数时只处理这些文件，报告写到 report_partial.txt
 
 
 def log(*a):
@@ -375,7 +375,7 @@ def process(path):
 
 
 def main():
-    files = sorted(set(glob.glob("*.mxl") + glob.glob("*.musicxml") + glob.glob("谱面/*.mxl")))
+    files = sys.argv[1:] or sorted(set(glob.glob("*.mxl") + glob.glob("*.musicxml") + glob.glob("谱面/*.mxl") + glob.glob("scores_conv/*.musicxml") + glob.glob("scores_fixed/*.musicxml")))
     if not files:
         say("No .mxl files found next to analyze.py")
         log("没有找到 .mxl 文件：请把乐谱放在和本脚本相同的文件夹里。")

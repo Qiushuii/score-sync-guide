@@ -18,7 +18,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # 中文乐器名 → 声部名正则（英、德两套写法都有）；顺序：长的在前，避免"低音单簧管"被"单簧管"截走
 INST = [
     ("第一小提琴", r"^(Violin 1|Erste Violinen)"), ("第二小提琴", r"^(Violin 2|Zweite Violinen)"),
-    ("独奏小提琴", r"^(Solo Violin|Violin$)"), ("小提琴", r"^(Violin|Erste Violinen|Zweite Violinen)"),
+    ("女高音独唱", r"^Soprano Solo"), ("女中音独唱", r"^(Mezzo|Alto Solo)"), ("合唱女高音", r"^Soprano$"), ("合唱女低音", r"^Alto$"),
+    ("独奏小提琴", r"^(Solo Violin|Violin$|Violin [12] \(Solo\))"), ("小提琴", r"^(Violin|Erste Violinen|Zweite Violinen)"),
     ("中提琴", r"^(Viola|Violen)"), ("大提琴", r"^Violoncell"), ("低音提琴", r"^(Contrabass|Bässe)"),
     ("低音单簧管", r"Bass ?[Cc]larinet|Bassklarinette"), ("小单簧管", r"^(E[♭b] Clarinet|Klarinette in D)"),
     ("单簧管", r"Clarinet|Klarinette"), ("低音巴松", r"^Contra(bassoon|fagott)"), ("巴松", r"^(Bassoon|Vier Fagotte)"),
@@ -43,14 +44,39 @@ MARK = [
 ]
 
 
+TRACKZH = [(r"PICCOLO", "短笛"), (r"^FLUTE", "长笛"), (r"^OBOE", "双簧管"), (r"ENGLISH HORN", "英国管"), (r"Es CLARINET", "降E调单簧管"),
+           (r"BS CLARINET", "低音单簧管"), (r"^CLARINET", "单簧管"), (r"CONTRA BASSOON", "低音巴松"), (r"^BASSOON", "巴松"),
+           (r"^HORN", "圆号"), (r"^TRUMPET", "小号"), (r"^TROMBONE", "长号"), (r"^TUBA", "大号"), (r"TIMPANI", "定音鼓"), (r"DRUM", "打击乐"),
+           (r"HARP", "竖琴"), (r"1ST VIOLIN", "第一小提琴"), (r"2ND VIOLIN", "第二小提琴"), (r"^VIOLA", "中提琴"), (r"CHELLO|CELLO", "大提琴"),
+           (r"CONTRABASS", "低音提琴"), (r"^ALTO", "女中音独唱")]
+
+
+def CANON(zh):
+    base = re.sub(r"[ （(].*$", "", zh)
+    m = {"第一小提琴": "Violin 1", "第二小提琴": "Violin 2", "中提琴": "Viola", "大提琴": "Violoncello", "低音提琴": "Contrabass",
+         "长笛": "Flute", "短笛": "Piccolo", "双簧管": "Oboe", "英国管": "English Horn", "单簧管": "Bb Clarinet",
+         "降E调单簧管": "Eb Clarinet", "低音单簧管": "Bass Clarinet", "巴松": "Bassoon", "低音巴松": "Contrabassoon",
+         "圆号": "Horn in F", "小号": "Bb Trumpet", "长号": "Trombone", "大号": "Tuba", "竖琴": "Harp", "定音鼓": "Timpani",
+         "小军鼓": "Snare Drum", "女中音独唱": "Mezzo-soprano Solo"}
+    return (m.get(base, base) + " " + zh).strip()
+
+
 def load(mv):
     man = {m["id"]: m for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
     src = ROOT / "scores_fixed" / man[mv]["score"]
     if not src.exists():
         src = ROOT / man[mv]["score"]
-    z = zipfile.ZipFile(src)
-    s = z.read([x for x in z.namelist() if x.endswith(".xml") and "META" not in x][0]).decode("utf-8")
+    if src.suffix.lower() in (".musicxml", ".xml"):
+        s = src.read_text(encoding="utf-8")
+    else:
+        z = zipfile.ZipFile(src)
+        s = z.read([x for x in z.namelist() if x.endswith(".xml") and "META" not in x][0]).decode("utf-8")
     names = {pid: " ".join(n.replace("&amp;", "&").split()) for pid, n in re.findall(r'<score-part id="(P\d+)">\s*<part-name[^>]*>([^<]*)', s)}
+    if mv in (1, 2, 3, 4):   # 马2：MIDI 转谱的谱表名不可信（乐器字段是 MIDI 音色），按逗号后的轨名换成规范英文名，供上面的 INST 正则匹配
+        for pid, nm_ in list(names.items()):
+            tok = nm_.split(",", 1)[1].strip() if "," in nm_ else nm_
+            zh = next((z for pat, z in TRACKZH if re.search(pat, tok)), tok)
+            names[pid] = CANON(zh)
     notes, words, dyns, keys, times = {}, {}, {}, {}, {}
     for pm in re.finditer(r'<part id="(P\d+)">(.*?)</part>', s, re.S):
         nm = names[pm.group(1)]
@@ -91,7 +117,7 @@ def bars(sent):
 
 
 def main():
-    mvs = [int(x) for x in sys.argv[1:]] or [1, 2, 3, 4]
+    mvs = [int(x) for x in sys.argv[1:]] or [1, 2, 3, 4, 5]
     rep = ["# 解析卡与谱面交叉核对报告\n", "> `tools/cards_xcheck.py` 生成。只列可疑之处，需人工判断；“无音”指该乐器在所说小节里一个音也没有。\n"]
     total = 0
     for mv in mvs:
@@ -120,7 +146,7 @@ def main():
                     if not any(re.search(rx, p) for b in rng for p in notes.get(b, ())):
                         issues.append(f"{zh}在第 {bs[0]}{'–' + str(bs[-1]) if len(bs) > 1 else ''} 小节没有音")
                 # 2. 记号说法
-                for key, rx in MARK:
+                for key, rx in (MARK if mv == 5 else []):   # M1–M4 电子谱没有文字记号，这类说法要对照 analysis/谱面文字指示表.md 人工核
                     if key not in txt:
                         continue
                     near = set()
@@ -133,7 +159,7 @@ def main():
                         issues.append(f"“{key}”实际写在：{'、'.join(sorted(near))[:120]}")
                 # 3. 力度记号（句中出现 pp、fff 之类，且同句有小节号）：所说小节 ±1 有没有
                 near = set(bs) | {b - 1 for b in bs} | {b + 1 for b in bs}
-                for dm in set(re.findall(r"(?<![A-Za-z])(ppp|pp|mp|mf|fff|ff|sff|sfz|sf|ffp)(?![A-Za-z])", txt)):
+                for dm in set([] if mv != 5 else re.findall(r"(?<![A-Za-z])(ppp|pp|mp|mf|fff|ff|sff|sfz|sf|ffp)(?![A-Za-z])", txt)):
                     if not any(dm in dyns.get(b, ()) for b in near):
                         issues.append(f"力度 {dm} 在所说小节（±1）找不到")
                 # 4. 调号说法

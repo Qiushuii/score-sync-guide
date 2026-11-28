@@ -22,18 +22,14 @@ import verovio
 warnings.filterwarnings("ignore")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-FILES = {
-    1: "symphony-6-movement-1-mahler.mxl",
-    2: "symphony-6-movement-2-mahler.mxl",
-    3: "mahler sympony 6 scherzo.mxl",
-    4: "mahler-symphony-no-6-4th-movement.mxl",
-}
-# 乐章标题：中文序号 + 录音内嵌标签里的速度术语
-# 乐章名、原文速度标记、中文译名（用户 2026-11-08：顶栏原文与中文一起显示）
-TITLES = {1: ("第一乐章", "Allegro energico, ma non troppo", "有力的快板，但不过分"),
-          2: ("第二乐章", "Andante moderato", "中庸的行板"),
-          3: ("第三乐章", "Scherzo. Wuchtig", "谐谑曲：沉重有力地"),
-          4: ("第四乐章", "Finale. Allegro moderato", "终曲：中庸的快板")}
+# 2026-11-20（舒9）：乐章 → 原谱路径取自 manifest.json（"谱面/xxx.mxl"）；修正副本在 scores_fixed/ 下同一相对路径
+FILES = {m["id"]: m["score"] for m in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"]}
+# 乐章名、原文速度标记（全集本谱面）、中文译名（顶栏原文与中文一起显示）
+TITLES = {1: ("第一乐章", "Allegro maestoso. Mit durchaus ernstem und feierlichem Ausdruck", "庄严的快板，始终带着严肃庄重的表情"),
+          2: ("第二乐章", "Andante moderato. Sehr gemächlich. Nie eilen", "中板，非常从容，绝不要赶"),
+          3: ("第三乐章", "In ruhig fliessender Bewegung", "以安静流动的运动"),
+          4: ("第四乐章", "Urlicht. Sehr feierlich, aber schlicht", "原光：十分庄严，但朴素"),
+          5: ("第五乐章", "Im Tempo des Scherzos. Wild herausfahrend", "按谐谑曲的速度，狂暴地冲出")}
 
 
 # ---------------- 乐手标记 ----------------
@@ -97,6 +93,93 @@ def load_parts(mv: int, fname: str) -> list:
             "row": int(action.split(":")[1]) if action.startswith("merge:") else i,   # 合并时与目标共用一行
         })
     return parts
+
+
+# ---------------- 齐奏合并（2026-11-28，用户：全奏时谱表太挤，把一部分声部合并显示） ----------------
+def _family(zh: str) -> str:
+    """声部族名：去掉末尾的编号和（第N条）之类，如“圆号 6·1”→“圆号”、“竖琴 2（第1条）”→“竖琴”。"""
+    z = re.sub(r"（[^）]*）$|\([^)]*\)$", "", zh or "").strip()
+    return re.sub(r"\s*[\d·.]+$", "", z).strip()
+
+
+def unison_groups(xml: str, parts: list, motifs_mv: list) -> int:
+    """逐小节找同族声部里音符完全相同（同起点、同时值、同记谱音高、同谱号、同移调）的声部。
+    每组编号最小的声部为“领头”，其余在这一小节记为重复：播放页里重复的音不算在场，
+    所以整段都在重复的声部不再单独占一行；领头那一行的名字旁标出几部齐奏。只改显示，不改谱面。
+    在 motifs.json 标了动机的（声部, 小节）不算重复，免得底色带画在看不见的谱表上。"""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(re.sub(r"<!DOCTYPE[^>]*>", "", xml).encode("utf-8"))
+    xparts = root.findall("part")
+    keys = []                                    # 每条谱表：{小节号: 内容键}（一个声部多条谱表时按 <staff> 拆开，与播放页的行一致）
+    for xp in xparts:
+        nst = max([int(x.text) for x in xp.iter("staves") if (x.text or "").isdigit()] or [1])
+        ds = [dict() for _ in range(nst)]
+        div, clef, tr = 1, [None] * nst, None
+        for m in xp.findall("measure"):
+            n = m.get("number")
+            cur, last, ev = 0.0, 0.0, [[] for _ in range(nst)]
+            for el in m:
+                if el.tag == "attributes":
+                    dv = el.findtext("divisions")
+                    if dv:
+                        div = int(dv)
+                    for c in el.findall("clef"):
+                        k = int(c.get("number") or 1) - 1
+                        if 0 <= k < nst:
+                            clef[k] = (c.findtext("sign"), c.findtext("line"), c.findtext("clef-octave-change"))
+                    t = el.find("transpose")
+                    if t is not None:
+                        tr = (t.findtext("diatonic"), t.findtext("chromatic"), t.findtext("octave-change"))
+                elif el.tag == "note":
+                    dur = float(el.findtext("duration") or 0) / div
+                    if el.find("chord") is not None:
+                        st = last
+                    else:
+                        st, last = cur, cur
+                        cur += dur
+                    k = min(max(int(el.findtext("staff") or 1) - 1, 0), nst - 1)
+                    pt, un = el.find("pitch"), el.find("unpitched")
+                    g = el.find("grace") is not None
+                    if pt is not None:
+                        ev[k].append((round(st, 4), round(dur, 4), g, pt.findtext("step"), pt.findtext("alter") or "0", pt.findtext("octave")))
+                    elif un is not None:
+                        ev[k].append((round(st, 4), round(dur, 4), g, "x", un.findtext("display-step") or "", un.findtext("display-octave") or ""))
+                elif el.tag == "backup":
+                    cur -= float(el.findtext("duration") or 0) / div
+                elif el.tag == "forward":
+                    cur += float(el.findtext("duration") or 0) / div
+            for k in range(nst):
+                if ev[k]:
+                    ds[k][n] = (clef[k], tr, tuple(sorted(ev[k])))
+        keys.extend(ds)
+    if len(keys) != len(parts):
+        print(f"齐奏合并：谱面 {len(keys)} 条谱表与声部表 {len(parts)} 行不符，跳过")
+        return 0
+    protect = {(s["part"], m) for mo in motifs_mv for s in mo["spans"] for m in range(s["from"], s["to"] + 1)}
+    fam = [_family(p["zh"]) for p in parts]
+    for p in parts:
+        p["dupM"], p["uniM"] = [], {}
+    n_dup = 0
+    measures = {n for d in keys for n in d}
+    for n in measures:
+        nn = int(n) if n.lstrip("-").isdigit() else None
+        groups = {}
+        for i, d in enumerate(keys):
+            if n in d and not parts[i]["hide"]:
+                groups.setdefault((fam[i], d[n]), []).append(i)
+        for g in groups.values():
+            if len(g) < 2 or nn is None:
+                continue
+            lead, rest = g[0], [j for j in g[1:] if (j, nn) not in protect]
+            if not rest:
+                continue
+            parts[lead]["uniM"][nn] = [lead] + rest
+            for j in rest:
+                parts[j]["dupM"].append(nn)
+                n_dup += 1
+    for p in parts:
+        p["dupM"].sort()
+    return n_dup
 
 
 def meter_at_start(xml: str, first_index: int) -> str:
@@ -288,6 +371,7 @@ def apply_alignment(data: dict, mv: int, timemap: list, meas_n: dict, first_row=
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--movement", type=int, default=2)
+    ap.add_argument("--score", default=None, help="改用这份谱面（相对项目目录），只用于试看；默认按 manifest")
     ap.add_argument("--range", default="1-11")
     ap.add_argument("--out", default=str(ROOT / "demo" / "build"))
     ap.add_argument("--no-align", action="store_true", help="不用对齐结果，画面按谱面速度（无声）")
@@ -301,6 +385,8 @@ def main() -> None:
     # 有对照原谱修正过的副本（tools/fix_mxl.py 生成）就用副本，否则用原文件
     fixed = ROOT / "scores_fixed" / fname
     src = fixed if fixed.exists() else ROOT / fname
+    if args.score:                      # 2026-11-27 晚：试看另一份谱面（如第二乐章补符杠版），不改 manifest
+        src = ROOT / args.score
     print("谱面来源：", src.relative_to(ROOT))
 
     tk = verovio.toolkit()
@@ -312,15 +398,26 @@ def main() -> None:
     # 兜底（2026-11-07）：社区 mxl 导入失败留下的力度占位字"other-dynamics"，对照原谱查到的已在副本里改正
     # （scores_fixed/corrections.json）；还没查到的，排谱前在内存里去掉，免得把这串英文画在谱面上。只影响显示。
     import re, zipfile
-    with zipfile.ZipFile(src) as z:
-        xml_name = next(n for n in z.namelist() if not n.startswith("META-INF") and n.endswith((".xml", ".musicxml")))
-        xml = z.read(xml_name).decode("utf-8")
+    if src.suffix.lower() in (".musicxml", ".xml"):      # 马2：MuseScore 4 转出的 .musicxml 是纯文本
+        xml = src.read_text(encoding="utf-8")
+    else:
+        with zipfile.ZipFile(src) as z:
+            xml_name = next(n for n in z.namelist() if not n.startswith("META-INF") and n.endswith((".xml", ".musicxml")))
+            xml = z.read(xml_name).decode("utf-8")
     xml, n_od = re.subn(r"<direction-type>\s*<dynamics[^>]*>\s*<other-dynamics>other-dynamics</other-dynamics>\s*</dynamics>\s*</direction-type>", "", xml)
     xml = re.sub(r"<direction[^>]*>\s*(<sound[^>]*/>\s*)?</direction>", "", xml)    # 只剩空壳的 direction 一并去掉
     if n_od:
         print(f"未修正的力度占位字：{n_od} 处，排谱时隐藏")
     # 文字记号里的乐谱字体私有区字符（如 U+ECA5）普通字体里没有，会显示成方框（2026-11-08，终乐章第 685、727 小节竖琴）
     xml = re.sub(r"(<words[^>]*>)([^<]*)(</words>)", lambda m_: m_.group(1) + re.sub(r"[-]", "", m_.group(2)) + m_.group(3), xml)
+    # 2026-11-26：MIDI 转谱把滚奏/颤音写成一长串短音，画面上像"超长连续音"。排谱前在内存里合并成带 tremolo / tr 的长音（只改显示，
+    # 不改谱面文件；环境变量 COLLAPSE_ROLLS=0 关闭）。见 collapse_rolls.py
+    # 2026-11-27：四个乐章都换成了手工谱/对着印刷谱修订的谱（滚奏、颤音、断奏重复音都是真的记谱），默认不再合并；
+    # 只有 COLLAPSE_MVS=1,2 这样明确指定的乐章才合并（旧 MIDI 转谱）
+    if str(mv) in os.environ.get("COLLAPSE_MVS", "").split(",") and os.environ.get("COLLAPSE_ROLLS", "1") != "0":
+        from collapse_rolls import collapse_rolls
+        xml, n_roll = collapse_rolls(xml)
+        print(f"滚奏/颤音合并：{n_roll} 串")
     if args.meter_at_start:
         xml = meter_at_start(xml, int(args.range.split("-")[0]) - 1)
     if not tk.loadData(xml):
@@ -441,6 +538,16 @@ def main() -> None:
                               "title": c["title"], "paras": paras, "notes": notes,
                               "focus": c.get("focus", []), "gloss": c.get("gloss", [])})
         data["cards"] = cards_out
+    # 歌词框（2026-11-26）：lyrics_timed/m<N>.json（tools/make_lyric_times.py 生成，秒 = 录音时刻）。没有文件就不加 lyrics 键
+    lp = ROOT / "lyrics_timed" / f"m{mv}.json"
+    if lp.exists() and data.get("audio"):
+        off_l = data["audio"]["offset"]
+        data["lyrics"] = [{"id": x["id"], "who": x["who"], "de": x["de"], "zh": x["zh"],
+                           "t0": round(x["t0"] - off_l, 3), "t1": round(x["t1"] - off_l, 3),
+                           # 逐字母变红：音节开头的字符位置 + 各音节起始时刻（片段时间）；没有（重复演唱的行）就整行静态
+                           "syl": x.get("syl") or [], "st": [round(v - off_l, 3) for v in (x.get("st") or [])],
+                           "te": round(x["te"] - off_l, 3) if x.get("te") else None}
+                          for x in json.loads(lp.read_text(encoding="utf-8"))["lines"]]
     # 曲式（右下结构卡）：form/m<N>.json，两级（大段 sections、小段 subs）；没有就退回按排练记号
     fp = ROOT / "form" / f"m{mv}.json"
     if fp.exists():
@@ -466,6 +573,9 @@ def main() -> None:
                              "color": mj["motifs"][x["motif"]]["color"], "spans": spans})
         data["motifs"] = inst
         print(f"动机标记：本乐章 {len(inst)} 处")
+    if os.environ.get("UNISON", "1") != "0":
+        n_dup = unison_groups(xml, parts, [{"spans": x["spans"]} for x in data.get("motifs", [])])
+        print(f"齐奏合并：{n_dup} 个（声部, 小节）与同族另一声部完全相同，播放页里不单独占行")
     (out / "data.js").write_text("window.SCORE = " + json.dumps(data, ensure_ascii=False) + ";\n", encoding="utf-8")
     (out / "score.svg").write_text(svg, encoding="utf-8")
     n_marks = sum(len(p["marks"]) for p in parts)

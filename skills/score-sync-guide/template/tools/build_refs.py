@@ -20,7 +20,7 @@ def main():
     claims = refs.get("claims", {})
     claims = claims if isinstance(claims, dict) else {c["id"]: c for c in claims}
     num, where = {}, {}
-    for mv in (1, 2, 3, 4):
+    for mv in (1, 2, 3, 4, 5):
         p = ROOT / "cards" / f"m{mv}.json"
         if not p.exists():
             continue

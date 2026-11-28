@@ -28,11 +28,14 @@ description: 在 Windows 上把一部管弦乐作品的 MusicXML 总谱和一份
 | 1 | 体检谱面：声部、反复、速度、排练记号、占位字 | `analyze.py`、`check_all.py` | [workflow](references/workflow.md) |
 | 2 | 校订副本、声部中文名与合并 | `tools/fix_mxl.py`、`tools/build_labels.py`、`labels.json` | [workflow](references/workflow.md) |
 | 3 | 逐小节 DTW → **align3 三级对齐**（旧做法：直接 ssv_align 细对齐） | `align/align.py`、`align/align3.py`、`align/ssv_align.py` | [alignment](references/alignment.md) |
-| 4 | 听检：争议片段合集；只在细对齐之后仍错的地方加钉点、局部重校，再重跑细对齐 | `demo/make_disputes.py`、`align/manual_regions.json`、`align/refine_local.py` | [alignment](references/alignment.md) |
+| 4 | 听检：争议片段合集；按用户报的时刻（`tools/reel_time.py` 换算）找证据、钉点、按原参数重跑到临时目录，只拼指出的几行 | `demo/make_disputes.py`、`align/manual_regions.json`、`align/make_guides.py`、`align/splice_rows.py` | [alignment](references/alignment.md) |
+| 4′ | 声乐乐章：照印刷谱逐音标歌词音节，歌词框逐音节变红 | `analysis/lyrics_m<N>_underlay.json`、`tools/make_lyric_times.py` | [lyrics](references/lyrics.md) |
 | 5 | 曲式、动机、解析卡 | `form/`、`motifs.json`、`cards/` | [cards](references/cards.md) |
 | 6 | 交叉核对卡片与谱面、审停留时间 | `tools/cards_xcheck.py`、`tools/cards_review.py` | [cards](references/cards.md) |
 | 7 | 排谱、播放页、试片 | `demo/build_score.py`、`demo/player.html`、`demo/render_frames.py` | [rendering](references/rendering.md) |
-| 8 | 全片渲染与拼接 | `demo/render_film.py` | [rendering](references/rendering.md) |
+| 8 | 全片渲染与拼接（每乐章一个视频，片头接首乐章、片尾接末乐章） | `demo/render_film.py`、`demo/auto_assemble.py`、`demo/assemble_movements.py` | [rendering](references/rendering.md) |
+
+大编制（合唱、舞台外乐队）全奏时谱表太多：播放页先收行距再缩小，并把同族齐奏的谱表合并成一行（"圆号 1,3,5"），同一件乐器的几条谱表只写一次名字——见 [rendering](references/rendering.md)。
 
 Windows 上踩过的坑（编码、进程、端口、批处理换行、ffmpeg 采样率等）集中在 [windows-notes](references/windows-notes.md)，动手前扫一遍。
 
@@ -43,12 +46,12 @@ Windows 上踩过的坑（编码、进程、端口、批处理换行、ffmpeg �
 $py = "python"
 & $py -X utf8 analyze.py                                   # 体检：out/<谱名>_structure.json、report.txt
 & $py -X utf8 align/align.py --movement 1                  # ① 逐小节 DTW → align/m1_measures.json（开头锚点写在 align/anchors.json）
-& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3   # ② 三级对齐 → align/v3/m1_measures.json、m1_ssv_chain.json（复制到 align/ 覆盖）
+& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3 --improved   # ② 三级对齐 → align/v3/m1_measures.json、m1_ssv_chain.json（复制到 align/ 覆盖）；--improved 见 alignment.md 末节
 & $py -X utf8 align/make_checklist.py                      # 听检清单
 & $py -X utf8 demo/make_disputes.py                        # ③ 争议片段合集：对着谱面听
 # ④ 只在仍然不对的地方往 align/manual_regions.json 加 pins/beats，必要时：
 & $py -X utf8 align/refine_local.py --movement 1
-& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3   # ⑤ 改了钉点就重跑（局部修正的做法见 alignment.md）
+& $py -X utf8 align/align3.py 1 --guide align/m1_measures.json --out align/v3 --improved   # ⑤ 改了钉点就重跑（局部修正的做法见 alignment.md）
 & $py -X utf8 demo/build_score.py --movement 1 --range 1-40 --out demo/build   # 排谱（位置从 1 起）
 & $py -X utf8 demo/render_frames.py --data build/data.js --out demo/test.mp4  # 试片
 ```
@@ -60,7 +63,8 @@ $py = "python"
 & $py -X utf8 demo/render_film.py worker 1 --only 4        # 可同时起多个 worker（编号决定调试端口）
 & $py -X utf8 demo/render_film.py worker 2
 & $py -X utf8 demo/render_film.py status
-& $py -X utf8 demo/render_film.py assemble
+& $py -X utf8 demo/render_film.py assemble                # 拼成一个视频；或：
+& $py -X utf8 demo/auto_assemble.py                        # 等段齐后自动按乐章拼（assemble_movements.py，原录音无损、manifest 的 audio_end_sec 处淡出截止）
 ```
 
 长时间渲染要用与当前终端脱钩的进程启动（见 windows-notes 的 WMI 一节），否则关掉终端或会话就断了。
@@ -68,6 +72,8 @@ $py = "python"
 ## 交付前自检
 
 - 时间轴严格递增，没有缺小节；展开反复后的小节数与 `play_order` 一致。
+- 换谱后：`align/cache/` 里没有旧谱的粗对齐缓存；谱面里的隐形音（`<notehead>none</notehead>`）已被 `score_notes` 跳过。
+- 改了对齐算法或参数，先用 `align/eval_truth.py` 对已核实时刻做盲测（`--no-pins`），再请用户听。
 - 声部名全部是中文，没有"未分类"。
 - `cards_xcheck.py` 的可疑项逐条判断过；`cards_review.py` 全部通过；改过卡片后重跑 `build_refs.py`。
 - 改了小节表或钉点后重跑 `ssv_align.py`（`build_score.py` 会用指纹拦下过期的细对齐）。

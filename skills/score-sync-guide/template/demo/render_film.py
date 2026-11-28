@@ -12,7 +12,7 @@
   python -X utf8 demo/render_film.py plan                 # 生成 film/plan.json
   python -X utf8 demo/render_film.py worker 1             # 起一个渲染进程（编号决定调试端口）；可同时起多个
   python -X utf8 demo/render_film.py status               # 进度
-  python -X utf8 demo/render_film.py assemble             # 全部段完成后：拼画面、做声音、写章节，输出 film/马勒六_第1版.mp4
+  python -X utf8 demo/render_film.py assemble             # 全部段完成后：拼画面、做声音、写章节，输出 film/<name>.mkv
 可续跑：已完成的段（film/chunks/<id>.mp4）跳过；中断的段重渲。
 """
 import json
@@ -32,7 +32,7 @@ FILM = ROOT / "film"
 PY = sys.executable          # 排谱、渲染用的 Python（装了 verovio 的那个）
 # 输出规格由 plan 写进 film/plan_settings.json（2026-11-10：样片 2 用 1920×1080、60 帧/秒；正式版 3840×2160、120 帧/秒）
 _SET = FILM / "plan_settings.json"
-SETTINGS = json.loads(_SET.read_text(encoding="utf-8")) if _SET.exists() else {"w": 2560, "h": 1440, "fps": 60, "name": "马勒六_第1版_2560x1440_60fps", "title": "第 1 版"}
+SETTINGS = json.loads(_SET.read_text(encoding="utf-8")) if _SET.exists() else {"w": 2560, "h": 1440, "fps": 60, "name": "马勒二_2560x1440_60fps", "title": "第 1 版"}
 FPS = SETTINGS["fps"]
 W, H = SETTINGS["w"], SETTINGS["h"]
 # 声音来源：'mkv' = 完整演出 6.mkv 的 FLAC 48 kHz / 24 位，成片为 .mkv（FLAC 24 位）；否则按乐章 m4a 截取，成片 .mp4（AAC）
@@ -40,9 +40,9 @@ W, H = SETTINGS["w"], SETTINGS["h"]
 MKV_AUDIO = SETTINGS.get("audio") in ("mkv", "alac")
 _OFF = ROOT / "align" / "cache" / "track_offsets.json"
 OFFSETS = json.loads(_OFF.read_text(encoding="utf-8")) if _OFF.exists() else {}
-MVS = [mv for mv in (1, 2, 3, 4) if (ROOT / "align" / f"m{mv}_measures.json").exists()]   # 工作区里有对齐表的乐章
+MVS = [mv for mv in (1, 2, 3, 4, 5) if (ROOT / "align" / f"m{mv}_measures.json").exists()]   # 工作区里有对齐表的乐章
 INTRO = 7.0                       # 与 player.html 的 INTRO 一致（渲染时核对）
-TAIL = {1: 4.0, 2: 4.0, 3: 4.0, 4: 6.0}   # 乐章最后一小节之后留的秒数：谱面滚出、余响消散
+TAIL = {1: 4.0, 2: 4.0, 3: 4.0, 4: 6.0, 5: 8.0}   # 乐章最后一小节之后留的秒数：谱面滚出、余响消散
 CHUNK_SEC = 60.0                  # 每段目标长度（秒）。2026-11-10 起，反复跳转之间的一整段音乐只排一次谱，
                                   # 各段共用同一份排谱、只分帧号，接缝两侧逐像素一致（用户：一个进程只负责一个乐章的排版）
 CONTEXT_SEC = 45.0                # 反复跳转后的那一整段，前面多排的音乐长度（秒）
@@ -63,19 +63,26 @@ def plan(args=()):
     w, h = map(int, opt("--res", f"{W}x{H}").split("x"))
     fps = int(opt("--fps", FPS))
     single = opt("--single", "").split(",")
-    st = {"w": w, "h": h, "fps": fps, "name": opt("--name", f"马勒六_{w}x{h}_{fps}fps"), "title": opt("--title", ""),
+    st = {"w": w, "h": h, "fps": fps, "name": opt("--name", f"马勒二_{w}x{h}_{fps}fps"), "title": opt("--title", ""),
           "audio": opt("--audio", "m4a")}
     FILM.mkdir(exist_ok=True)
     _SET.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
     # --no-cover（2026-11-17，用户：片头改成只有乐章的样式）：不要封面，成片从乐章标题淡入开始
+    only_mv = [int(x) for x in opt("--mv", "").split(",") if x]
+    mvs = [m_ for m_ in MVS if (not only_mv or m_ in only_mv)]
     segs = [] if "--no-cover" in a else [{"id": "00_cover", "kind": "page", "page": "cover.html"}]
-    for mv in MVS:
+    for mv in mvs:
         al = rows_of(mv)
         rows = al["measures"]
         n = len(rows)
         end = rows[-1]["audio_sec"] + rows[-1]["audio_dur"]
         tau_s = rows[0]["audio_sec"] - INTRO
-        nf = round((end + TAIL[mv] - tau_s) * fps)
+        stop = end + TAIL[mv]
+        # 2026-11-28：manifest 里的 audio_end_sec（录音截止，如终乐章剪掉最后 53 秒掌声）——画面和声音都到这里为止（结尾仍按 assemble 淡出）
+        _m = [x for x in json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["movements"] if x["id"] == mv]
+        if _m and _m[0].get("audio_end_sec"):
+            stop = min(stop, float(_m[0]["audio_end_sec"]))
+        nf = round((stop - tau_s) * fps)
         # 连续段（反复跳转处断开）：每段只排一次谱
         runs, a0 = [], 0
         for i in range(n - 1):
@@ -281,10 +288,11 @@ def assemble():
     (FILM / "concat.txt").write_text("".join(f"file 'chunks/{s['id']}.mp4'\n" for s in segs), encoding="utf-8")
     # 声音：片头静音；每个乐章从原录音整段截取（过渡开始早于音轨开头时补静音），开头 1.5 秒淡入，结尾 2.5 秒淡出；片尾静音
     parts, chapters, t = [], [], 0
-    names = {1: "第一乐章 Allegro energico, ma non troppo", 2: "第二乐章 Andante moderato",
-             3: "第三乐章 Scherzo. Wuchtig", 4: "第四乐章 Finale. Allegro moderato"}
+    names = {1: "第一乐章 Allegro maestoso", 2: "第二乐章 Andante moderato", 3: "第三乐章 In ruhig fliessender Bewegung",
+             4: "第四乐章 Urlicht", 5: "第五乐章 Im Tempo des Scherzos"}
+    planned = sorted({s["mv"] for s in segs if "mv" in s})
     adir = FILM / "audio"; adir.mkdir(exist_ok=True)
-    groups = ([("片头", [segs[0]], None)] if segs[0]["kind"] == "page" else []) + [(names[mv], [s for s in segs if s.get("mv") == mv], mv) for mv in MVS] \
+    groups = ([("片头", [segs[0]], None)] if segs[0]["kind"] == "page" else []) + [(names[mv], [s for s in segs if s.get("mv") == mv], mv) for mv in planned] \
         + [("参考资料", [segs[-1]], None)]
     for title, L, mv in groups:
         nf = sum(nframes(FILM / "chunks" / f"{s['id']}.mp4") for s in L)
@@ -312,7 +320,7 @@ def assemble():
         parts.append(wav)
         chapters.append((title, t, t + dur)); t += dur
     (FILM / "audio_list.txt").write_text("".join(f"file 'audio/{p.name}'\n" for p in parts), encoding="utf-8")
-    meta = [";FFMETADATA1", "title=马勒：A小调第六交响曲「悲剧」· 乐谱同步导赏" + (f"（{SETTINGS['title']}）" if SETTINGS.get("title") else "")]
+    meta = [";FFMETADATA1", "title=马勒：第二交响曲「复活」· 乐谱同步导赏" + (f"（{SETTINGS['title']}）" if SETTINGS.get("title") else "")]
     for title, a, b in chapters:
         meta += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={round(a * 1000)}", f"END={round(b * 1000)}", f"title={title}"]
     (FILM / "chapters.txt").write_text("\n".join(meta) + "\n", encoding="utf-8")

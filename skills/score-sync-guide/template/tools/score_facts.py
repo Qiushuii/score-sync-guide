@@ -19,6 +19,8 @@ FIFTHS = {-7: "降C", -6: "降G", -5: "降D", -4: "降A", -3: "降E", -2: "降B"
 
 
 def load_xml(path: pathlib.Path) -> ET.Element:
+    if path.suffix.lower() in (".musicxml", ".xml"):
+        return ET.parse(path).getroot()
     with zipfile.ZipFile(path) as z:
         cont = ET.fromstring(z.read("META-INF/container.xml"))
         full = next(e.get("full-path") for e in cont.iter() if e.tag.endswith("rootfile"))
